@@ -1,0 +1,23 @@
+{
+  "name": "omp-diagram-studio",
+  "description": "Local-first editorial diagram studio with orthogonal routing, pin-preserving layout, direct UI node rename, live SSE sync, and structured graph-patch co-editing for oh-my-pi (omp).",
+  "version": "1.0.0",
+  "author": {
+    "name": "jzoldyck",
+    "url": "https://github.com/jzoldyck"
+  },
+  "homepage": "https://github.com/jzoldyck/omp-diagram-studio",
+  "repository": "https://github.com/jzoldyck/omp-diagram-studio",
+  "license": "MIT",
+  "keywords": [
+    "diagram",
+    "architecture",
+    "flowchart",
+    "omp",
+    "oh-my-pi",
+    "svg",
+    "local-first",
+    "editorial",
+    "co-editing"
+  ]
+}

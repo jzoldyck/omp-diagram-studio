@@ -1,0 +1,15 @@
+{
+  "name": "omp-diagram-studio",
+  "metadata": {
+    "description": "Local-first editorial diagram studio with orthogonal routing, pin-preserving layout, live SSE sync, and oh-my-pi (omp) AI co-editing."
+  },
+  "owner": {
+    "name": "jzoldyck"
+  },
+  "plugins": [
+    {
+      "name": "omp-diagram-studio",
+      "source": "./"
+    }
+  ]
+}
