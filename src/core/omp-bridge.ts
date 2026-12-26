@@ -1,0 +1,283 @@
+/** OMP bridge (Prototype B core): schema-validated graph patches from omp, with fixture/replay mode. */
+
+import type { DiagramIR, GraphOp, NodeRole, EdgeStyle } from './ir';
+
+export interface OmpRequest {
+  instruction: string;
+  ir: DiagramIR;
+  workspace?: string;      // local dir for --cwd
+  files?: string[];        // @file refs
+  timeoutSec?: number;     // --max-time
+}
+
+export interface OmpResult {
+  ops: GraphOp[];
+  notes?: string;
+  mode: 'live' | 'fixture';
+  raw?: string;
+  error?: string;
+}
+
+// ---------- validation / repair ----------
+
+const ROLES = ['focal', 'backend', 'store', 'external', 'input', 'optional', 'security'];
+const STYLES = ['default', 'accent', 'link', 'dashed'];
+const ID_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+
+export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; errors: string[] } {
+  const errors: string[] = [];
+  const ops: GraphOp[] = [];
+  if (!obj || typeof obj !== 'object') return { ops, notes: undefined, errors: ['response is not an object'] };
+  const o = obj as Record<string, unknown>;
+  if (!Array.isArray(o.ops)) return { ops, notes: typeof o.notes === 'string' ? o.notes : undefined, errors: ['missing ops array'] };
+  for (const raw of o.ops) {
+    if (!raw || typeof raw !== 'object') { errors.push('op is not an object'); continue; }
+    const op = raw as Record<string, unknown>;
+    const kind = op.op;
+    const str = (k: string, max: number): string | undefined => {
+      const v = op[k];
+      if (v === undefined || v === null) return undefined;
+      if (typeof v !== 'string') { errors.push(`${kind}.${k} not a string`); return undefined; }
+      return String(v).slice(0, max);
+    };
+    const num = (k: string): number | undefined => {
+      const v = op[k];
+      if (v === undefined) return undefined;
+      const n = Number(v);
+      if (!Number.isFinite(n)) { errors.push(`${kind}.${k} not a number`); return undefined; }
+      return n;
+    };
+    try {
+      switch (kind) {
+        case 'add_node': {
+          const id = str('id', 40), label = str('label', 60);
+          if (!id || !ID_RE.test(id)) throw new Error('add_node needs valid id');
+          if (!label) throw new Error('add_node needs label');
+          const role = str('role', 20);
+          const roleValid = role !== undefined && ROLES.includes(role) ? role as NodeRole : undefined;
+          ops.push({ op: 'add_node', id, label, sublabel: str('sublabel', 60), tag: str('tag', 8), role: roleValid, x: num('x'), y: num('y'), zone: op.zone === null ? null : (str('zone', 40) ?? undefined) });
+          break;
+        }
+        case 'update_node': {
+          const id = str('id', 40);
+          if (!id) throw new Error('update_node needs id');
+          const role = str('role', 20);
+          const u: Record<string, unknown> = { op: 'update_node', id };
+          if (op.label !== undefined) u.label = str('label', 60);
+          if (op.sublabel !== undefined) u.sublabel = str('sublabel', 60);
+          if (op.tag !== undefined) u.tag = str('tag', 8);
+          if (role !== undefined) {
+            if (!ROLES.includes(role)) errors.push(`bad role ${role}`);
+            else u.role = role;
+          }
+          if (op.zone !== undefined) u.zone = op.zone === null ? null : str('zone', 40);
+          ops.push(u as GraphOp);
+          break;
+        }
+        case 'move_node': {
+          const id = str('id', 40);
+          const x = num('x'), y = num('y');
+          if (!id || x === undefined || y === undefined) throw new Error('move_node needs id/x/y');
+          ops.push({ op: 'move_node', id, x, y });
+          break;
+        }
+        case 'remove_node': {
+          const id = str('id', 40);
+          if (!id) throw new Error('remove_node needs id');
+          ops.push({ op: 'remove_node', id });
+          break;
+        }
+        case 'add_edge': {
+          const id = str('id', 40), source = str('source', 40), target = str('target', 40);
+          if (!id || !ID_RE.test(id) || !source || !target) throw new Error('add_edge needs id/source/target');
+          const style = str('style', 10);
+          const styleValid = style !== undefined && STYLES.includes(style) ? style as EdgeStyle : undefined;
+          ops.push({ op: 'add_edge', id, source, target, label: str('label', 14), style: styleValid });
+          break;
+        }
+        case 'update_edge': {
+          const id = str('id', 40);
+          if (!id) throw new Error('update_edge needs id');
+          const style = str('style', 10);
+          const u: Record<string, unknown> = { op: 'update_edge', id };
+          if (op.label !== undefined) u.label = str('label', 14);
+          if (style !== undefined) {
+            if (!STYLES.includes(style)) errors.push(`bad style ${style}`);
+            else u.style = style;
+          }
+          ops.push(u as GraphOp);
+          break;
+        }
+        case 'remove_edge': {
+          const id = str('id', 40);
+          if (!id) throw new Error('remove_edge needs id');
+          ops.push({ op: 'remove_edge', id });
+          break;
+        }
+        case 'add_zone': {
+          const id = str('id', 40), label = str('label', 40);
+          const x = num('x'), y = num('y'), w = num('w'), h = num('h');
+          if (!id || !label || x === undefined || y === undefined || w === undefined || h === undefined) throw new Error('add_zone needs id/label/x/y/w/h');
+          ops.push({ op: 'add_zone', id, label, x, y, w, h });
+          break;
+        }
+        case 'remove_zone': {
+          const id = str('id', 40);
+          if (!id) throw new Error('remove_zone needs id');
+          ops.push({ op: 'remove_zone', id });
+          break;
+        }
+        case 'update_meta': {
+          ops.push({ op: 'update_meta', title: str('title', 80), subtitle: str('subtitle', 120) });
+          break;
+        }
+        default:
+          errors.push(`unknown op kind ${String(kind)}`);
+      }
+    } catch (e) {
+      errors.push((e as Error).message);
+    }
+  }
+  return { ops, notes: typeof o.notes === 'string' ? o.notes.slice(0, 500) : undefined, errors };
+}
+
+/** Salvage: try to parse JSON out of a chatty model response. */
+export function extractJson(text: string): unknown | null {
+  const trimmed = text.trim();
+  // fenced ```json
+  const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
+  const candidates = [fence?.[1], trimmed];
+  for (const c of candidates) {
+    if (!c) continue;
+    try { return JSON.parse(c.trim()); } catch { /* keep trying */ }
+  }
+  // first balanced {...} scan
+  const start = trimmed.indexOf('{');
+  while (start >= 0) {
+    let depth = 0;
+    for (let i = start; i < trimmed.length; i++) {
+      if (trimmed[i] === '{') depth++;
+      else if (trimmed[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          try { return JSON.parse(trimmed.slice(start, i + 1)); } catch { break; }
+        }
+      }
+    }
+    const next = trimmed.indexOf('{', start + 1);
+    if (next < 0) break;
+  }
+  return null;
+}
+
+// ---------- fixture / replay mode ----------
+
+type Fixture = (req: OmpRequest) => OmpResult;
+
+const fixtures: { match: RegExp; run: Fixture }[] = [
+  {
+    // "add X node(s)" → adds nodes described in the instruction
+    match: /add (a |an )?(new )?node/i,
+    run: (req) => {
+      const label = extractQuoted(req.instruction) ?? 'New node';
+      const role = /store|database/i.test(req.instruction) ? 'store' : /external|cloud|api/i.test(req.instruction) ? 'external' : 'backend';
+      const id = `ai_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 30)}_${req.ir.nodes.length}`;
+      const { x, y } = findFreeSlot(req.ir);
+      return { mode: 'fixture', ops: [{ op: 'add_node', id, label, role, x, y }] };
+    },
+  },
+  {
+    match: /connect|edge|link/i,
+    run: (req) => {
+      const nodes = req.ir.nodes;
+      if (nodes.length < 2) return { mode: 'fixture', ops: [], error: 'need 2+ nodes to connect' };
+      const a = extractQuoted(req.instruction) ?? nodes[0].label;
+      const first = nodes.find(n => n.label.toLowerCase().includes(a.toLowerCase())) ?? nodes[0];
+      const second = nodes.find(n => n.id !== first.id)!;
+      const id = `ai_e_${first.id}_${second.id}`;
+      return { mode: 'fixture', ops: [{ op: 'add_edge', id, source: first.id, target: second.id, style: 'default' }] };
+    },
+  },
+  {
+    match: /simplify|reduce/i,
+    run: (req) => {
+      // drop the last non-focal node + its edges
+      const victim = [...req.ir.nodes].reverse().find(n => n.role !== 'focal');
+      return { mode: 'fixture', ops: victim ? [{ op: 'remove_node', id: victim.id }] : [], notes: 'Removed least-connected non-focal node.' };
+    },
+  },
+  {
+    match: /draft|enrich|architecture|auth|flow/i,
+    run: (req) => {
+      const ops: GraphOp[] = [];
+      const base = req.ir.nodes.length;
+      const defs: { label: string; role: NodeRole; sub?: string; tag?: string }[] = [
+        { label: 'Client', role: 'input', sub: 'browser · ui' },
+        { label: 'API Gateway', role: 'backend', sub: ':443 · jwt', tag: 'API' },
+        { label: 'Auth Service', role: 'focal', sub: 'oauth2 · pkce' },
+        { label: 'User Store', role: 'store', sub: 'postgres :5432' },
+        { label: 'Token Cache', role: 'store', sub: 'redis :6379' },
+      ];
+      defs.forEach((d, i) => {
+        const id = `ai_n_${i}_${base}`;
+        ops.push({ op: 'add_node', id, label: d.label, sublabel: d.sub, role: d.role, x: 80 + i * 240, y: i % 2 === 0 ? 120 : 320 });
+      });
+      ops.push({ op: 'add_edge', id: `ai_e_0`, source: `ai_n_0_${base}`, target: `ai_n_1_${base}`, label: 'https' });
+      ops.push({ op: 'add_edge', id: `ai_e_1`, source: `ai_n_1_${base}`, target: `ai_n_2_${base}`, style: 'accent', label: 'auth' });
+      ops.push({ op: 'add_edge', id: `ai_e_2`, source: `ai_n_2_${base}`, target: `ai_n_3_${base}`, label: 'lookup' });
+      ops.push({ op: 'add_edge', id: `ai_e_3`, source: `ai_n_2_${base}`, target: `ai_n_4_${base}`, style: 'dashed', label: 'cache' });
+      return { mode: 'fixture', ops };
+    },
+  },
+];
+
+function extractQuoted(s: string): string | undefined {
+  const m = s.match(/"([^"]{1,60})"/);
+  return m?.[1];
+}
+
+/** First free grid slot that does not overlap any existing node. */
+function findFreeSlot(ir: DiagramIR): { x: number; y: number } {
+  const NODE_W = 160, NODE_H = 72, GAP = 24;
+  const occupied = (x: number, y: number) => ir.nodes.some(n =>
+    x < n.x + n.w + GAP && x + NODE_W + GAP > n.x && y < n.y + n.h + GAP && y + NODE_H + GAP > n.y);
+  // walk right on rows starting at y=80
+  for (let row = 0; row < 40; row++) {
+    const y = 80 + row * (NODE_H + GAP + 24);
+    for (let col = 0; col < 40; col++) {
+      const x = 80 + col * (NODE_W + GAP + 24);
+      if (!occupied(x, y)) return { x, y };
+    }
+  }
+  return { x: 80, y: 80 };
+}
+
+export function runFixture(req: OmpRequest): OmpResult {
+  for (const f of fixtures) if (f.match.test(req.instruction)) return f.run(req);
+  return { mode: 'fixture', ops: [], error: `no fixture for: ${req.instruction.slice(0, 60)}` };
+}
+
+// ---------- live omp invocation (server side) ----------
+
+export function buildPrompt(req: OmpRequest): string {
+  const budget = `Editorial budget: max 9 nodes, 12 arrows, 1-2 focal, max 3 zones.`
+    + ` Semantic roles available: ${ROLES.join(', ')}. Edge styles: ${STYLES.join(', ')}.`;
+  const current = JSON.stringify({
+    type: req.ir.type, meta: req.ir.meta,
+    nodes: req.ir.nodes.map(n => ({ id: n.id, label: n.label, sublabel: n.sublabel, role: n.role, x: n.x, y: n.y, pinned: n.pinned })),
+    edges: req.ir.edges.map(e => ({ id: e.id, source: e.source, target: e.target, label: e.label, style: e.style })),
+    zones: req.ir.zones,
+  });
+  const fileRefs = req.files?.length ? `\nReferenced files: ${req.files.map(f => `@${f}`).join(' ')}` : '';
+  return [
+    'You are editing an editorial diagram. Respond ONLY with JSON: {"ops": [...], "notes": "..."}.',
+    `Ops vocabulary: add_node{id,label,sublabel,tag,role,x,y,zone}, update_node{id,...}, move_node{id,x,y}, remove_node{id}, add_edge{id,source,target,label,style}, update_edge{id,...}, remove_edge{id}, add_zone{id,label,x,y,w,h}, remove_zone{id}, update_meta{title,subtitle}.`,
+    `CRITICAL: never move pinned nodes (pinned:true) unless the user explicitly asks for a full re-layout. Preserve every existing node id unless removing.`,
+    `PLACEMENT: new node x/y MUST NOT overlap any existing node or its 24px clearance. Prefer a slot right of the rightmost node or below the bottom row, on the 4px grid.`,
+    budget,
+    `Current diagram: ${current}`,
+    req.workspace ? `Workspace context directory: ${req.workspace}` : '',
+    fileRefs,
+    `User instruction: ${req.instruction}`,
+  ].filter(Boolean).join('\n');
+}

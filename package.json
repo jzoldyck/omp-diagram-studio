@@ -1,0 +1,47 @@
+{
+  "name": "omp-diagram-studio",
+  "version": "1.0.0",
+  "description": "Local-first editorial diagram studio with orthogonal routing, pin-preserving layout, and oh-my-pi (omp) AI co-editing",
+  "repository": "https://github.com/jzoldyck/omp-diagram-studio",
+  "scripts": {
+    "test": "vitest run",
+    "dev": "concurrently \"npm:dev:web\" \"npm:dev:server\"",
+    "dev:web": "vite",
+    "dev:server": "npx tsx watch src/server/main.ts",
+    "build": "vite build",
+    "start": "bash ./start.sh",
+    "typecheck": "tsc --noEmit",
+    "diagram": "tsx scripts/diagram-cli.ts",
+    "serve": "npx tsx src/server/main.ts",
+    "e2e": "tsx tests/e2e/drive.spec.ts"
+  },
+  "keywords": [
+    "diagram",
+    "architecture",
+    "flowchart",
+    "omp",
+    "oh-my-pi",
+    "svg",
+    "local-first",
+    "ai"
+  ],
+  "author": "jzoldyck",
+  "license": "MIT",
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "concurrently": "^10.1.0",
+    "playwright": "^1.66.1",
+    "react": "^19.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "react-dom": "^19.3.1"
+  }
+}

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>Mockup A — quiet drafting table</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{--paper:#f5f5f5;--ink:#2d3142;--muted:#4f5d75;--soft:#7a8399;--accent:#eb6c36;--rule:rgba(45,49,66,0.12)}
+body{font-family:'Geist',system-ui,sans-serif;background:var(--paper);color:var(--ink);height:100vh;display:flex;flex-direction:column;overflow:hidden}
+.bar{height:44px;border-bottom:1px solid var(--rule);display:flex;align-items:center;gap:8px;padding:0 16px;font-size:12px}
+.bar .brand{font-family:'Instrument Serif',serif;font-size:15px;margin-right:8px}
+.bar .tool{font-family:'Geist Mono',monospace;font-size:10px;letter-spacing:0.08em;color:var(--muted);padding:4px 8px;border:1px solid transparent;border-radius:4px;cursor:pointer}
+.bar .tool:hover{border-color:var(--rule)}
+.canvas{flex:1;position:relative}
+svg{width:100%;height:100%;display:block}
+.status{position:absolute;right:16px;bottom:14px;font-family:'Geist Mono',monospace;font-size:10px;color:var(--muted);background:var(--paper);border:1px solid var(--rule);border-radius:4px;padding:4px 8px}
+.pill{position:absolute;left:16px;top:12px;font-family:'Geist Mono',monospace;font-size:10px;color:var(--muted)}
+</style></head><body>
+<div class="bar">
+  <span class="brand">Drafting Table</span>
+  <span class="tool">TIDY (T)</span><span class="tool">FIT (F)</span><span class="tool">SKIN: LIGHT</span><span class="tool">EXPORT ⌘E</span>
+</div>
+<div class="canvas">
+  <span class="pill">architecture · 4 nodes · 3 arrows</span>
+  <svg viewBox="0 0 1100 640"><rect width="100%" height="100%" fill="#f5f5f5"/>
+  <rect x="80" y="120" width="160" height="72" rx="6" fill="#ffffff" stroke="#2d3142"/>
+  <text x="160" y="162" text-anchor="middle" font-size="12" font-weight="600" fill="#2d3142" font-family="Geist">Client</text>
+  <rect x="360" y="120" width="160" height="72" rx="6" fill="#ffffff" stroke="#2d3142"/>
+  <text x="440" y="162" text-anchor="middle" font-size="12" font-weight="600" fill="#2d3142" font-family="Geist">API Gateway</text>
+  <rect x="360" y="320" width="160" height="72" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36"/>
+  <text x="440" y="362" text-anchor="middle" font-size="12" font-weight="600" fill="#2d3142" font-family="Geist">Auth Service</text>
+  <rect x="80" y="320" width="160" height="72" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75"/>
+  <text x="160" y="362" text-anchor="middle" font-size="12" font-weight="600" fill="#2d3142" font-family="Geist">User Store</text>
+  <path d="M 240 150 H 352 Q 360 150 360 158 V 172 L 360 156" fill="none" stroke="#4f5d75" stroke-width="1.2"/>
+  <path d="M 440 192 L 440 312 Q 440 320 440 320" fill="none" stroke="#eb6c36" stroke-width="1.2"/>
+  <path d="M 360 356 H 252 Q 240 356 240 348 V 328" fill="none" stroke="#4f5d75" stroke-width="1.2"/>
+  </svg>
+  <span class="status">geometry: clean · budget: 4/9 nodes</span>
+</div>
+</body></html>
