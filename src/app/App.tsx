@@ -94,13 +94,47 @@ export function App() {
     return () => clearTimeout(saveTimer.current);
   }, [ir, liveFile]);
 
-  // initial load from ?html=... (HTML ADR round-trip) and/or ?file= / ?open= (JSON live sync + SSE)
+  // initial load from ?new=1 (blank canvas), ?html=... (HTML ADR round-trip), and/or ?file= / ?open= (JSON live sync + SSE)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const newParam = params.get('new');
     const htmlParam = params.get('html');
     const diagramParam = params.get('diagram') ?? undefined;
     const fileParam = params.get('file') ?? params.get('open');
     let es: EventSource | null = null;
+
+    const connectSSE = (fileQ: string) => {
+      es = new EventSource(`/api/events${fileQ}`);
+      es.addEventListener('ir_update', ev => {
+        try {
+          const payload = JSON.parse((ev as MessageEvent).data) as { ir: DiagramIR };
+          if (payload.ir && payload.ir.version === 1) {
+            const serialized = JSON.stringify(payload.ir);
+            if (serialized === serverSyncRef.current) return;
+            serverSyncRef.current = serialized;
+            setIr(payload.ir);
+          }
+        } catch { /* malformed event */ }
+      });
+      es.onerror = () => { /* auto-reconnect */ };
+    };
+
+    if (newParam === '1' || newParam === 'true') {
+      let cancelled = false;
+      const fileQ = fileParam ? `?file=${encodeURIComponent(fileParam)}` : '';
+      const fresh = emptyIR();
+      serverSyncRef.current = JSON.stringify(fresh);
+      setIr(fresh);
+      try { localStorage.removeItem(LS_KEY); } catch { /* ignore */ }
+      connectSSE(fileQ);
+      (async () => {
+        try {
+          await fetch(`/api/ir/reset${fileQ}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        } catch { /* offline */ }
+        if (!cancelled) setLiveFile(fileParam ?? '');
+      })();
+      return () => { cancelled = true; es?.close(); };
+    }
 
     if (htmlParam) {
       (async () => {
@@ -125,22 +159,6 @@ export function App() {
         }
       })();
     }
-
-    const connectSSE = (fileQ: string) => {
-      es = new EventSource(`/api/events${fileQ}`);
-      es.addEventListener('ir_update', ev => {
-        try {
-          const payload = JSON.parse((ev as MessageEvent).data) as { ir: DiagramIR };
-          if (payload.ir && payload.ir.version === 1) {
-            const serialized = JSON.stringify(payload.ir);
-            if (serialized === serverSyncRef.current) return;
-            serverSyncRef.current = serialized;
-            setIr(payload.ir);
-          }
-        } catch { /* malformed event */ }
-      });
-      es.onerror = () => { /* auto-reconnect */ };
-    };
 
     if (fileParam) {
       setLiveFile(fileParam);
@@ -186,6 +204,23 @@ export function App() {
     }
     return () => { es?.close(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const newDiagram = useCallback(async () => {
+    const fresh = emptyIR();
+    const serialized = JSON.stringify(fresh);
+    serverSyncRef.current = serialized;
+    setIr(fresh);
+    setHistory([]);
+    setRedoStack([]);
+    setSelection(null);
+    setLinkedHtml(null);
+    try { localStorage.removeItem(LS_KEY); } catch { /* ignore */ }
+    const fileQ = liveFile ? `?file=${encodeURIComponent(liveFile)}` : '';
+    try {
+      await fetch(`/api/ir/reset${fileQ}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    } catch { /* offline */ }
+    setToast('new blank diagram');
+  }, [liveFile]);
 
   const openJson = useCallback(() => {
     const input = document.createElement('input');
@@ -591,6 +626,7 @@ export function App() {
     : `geometry: ${violations.v.map(x => `r${x.rule}${x.edgeId ? ':' + x.edgeId : ''}`).join(',')} · ${budget[0] ?? ''}`;
 
   const paletteCommands = useMemo(() => [
+    { label: 'New blank diagram (clear canvas)', key: '', run: () => void newDiagram() },
     { label: 'Add zone / container', key: '', run: () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined) },
     { label: 'Toggle detail mode (balanced/faithful)', key: '', run: toggleDetail },
     { label: 'Open HTML ADR…', key: '', run: openHtmlFile },
@@ -611,7 +647,7 @@ export function App() {
     { label: 'Save JSON', key: '', run: () => doExport('json') },
     { label: 'Undo', key: '⌘Z', run: undo },
     { label: 'Redo', key: '⇧⌘Z', run: redo },
-  ], [addZone, selection, ir.zones, toggleDetail, openHtmlFile, linkedHtml, saveBackHtml, doTidy, doFit, doExport, undo, redo, doImport, triggerRename, openJson, openOmp]);
+  ], [newDiagram, addZone, selection, ir.zones, toggleDetail, openHtmlFile, linkedHtml, saveBackHtml, doTidy, doFit, doExport, undo, redo, doImport, triggerRename, openJson, openOmp, REDRAW_PROMPT]);
 
   const filteredCommands = paletteCommands.filter(c => c.label.toLowerCase().includes(paletteQuery.toLowerCase()));
 
@@ -636,8 +672,9 @@ export function App() {
 
   useEffect(() => { applyTheme(); }, [applyTheme]);
 
-  // FILE menu: everything file-level (open/import/export) collapsed out of the toolbar
+  // FILE menu: everything file-level (new/open/import/export) collapsed out of the toolbar
   const fileMenuItems: [string, () => void, string, string][] = [
+    ['NEW DIAGRAM', () => void newDiagram(), 'new-diagram', ''],
     ['OPEN HTML', openHtmlFile, 'open-html', ''],
     ...(linkedHtml ? [['SAVE HTML', () => void saveBackHtml(), 'save-html', '⌘S'] as [string, () => void, string, string]] : []),
     ['OPEN JSON', openJson, 'open-json', ''],
@@ -696,6 +733,8 @@ export function App() {
                 ['⌘/Ctrl+Shift+Z · ⌘/Ctrl+Y', 'redo'],
                 ['T', 'tidy layout (pinned nodes keep their position)'],
                 ['F', 'fit to view'],
+                ['H · hold Space', 'pan / hand mode (drag anywhere to pan)'],
+                ['+ · − · 0', 'zoom in · zoom out · reset 100%'],
                 ['⌘/Ctrl+E', 'export HTML'],
                 ['⌘/Ctrl+S', 'save back to linked HTML ADR'],
                 ['Esc', 'close palette / drawer / FILE menu / sheet, clear selection'],
@@ -721,11 +760,13 @@ export function App() {
               ]],
               ['MOUSE', [
                 ['click empty + type', 'create node there'],
+                ['drag empty · Space+drag', 'pan canvas (also 1-finger drag on touch)'],
+                ['wheel · Shift+wheel', 'pan vertical · pan horizontal'],
+                ['⌘/Ctrl+wheel · 2-finger pinch', 'zoom in / out'],
                 ['drag node/zone', 'move (drop auto-pins ◉)'],
                 ['right port dot', 'drag edge port→port'],
                 ['double-click', 'inline rename'],
                 ['corner dot (selected)', 'resize'],
-                ['wheel · ⌘+wheel', 'pan · zoom'],
               ]],
             ] as [string, [string, string][]][]).map(([section, rows]) => (
               <div key={section} style={{ marginBottom: 10 }}>
@@ -810,9 +851,9 @@ export function App() {
           borderRadius: 4, padding: '4px 8px', pointerEvents: 'none',
         }}>{pill}</div>
 
-        {/* toast */}
+        {/* toast (sits cleanly above bottom-left zoom controls) */}
         {toast && (
-          <div data-testid="toast" style={{ position: 'absolute', left: 16, bottom: 14, fontFamily: mono, fontSize: 10, color: muted, background: paper, border: `1px solid ${rule}`, borderRadius: 4, padding: '4px 8px' }}>{toast}</div>
+          <div data-testid="toast" style={{ position: 'absolute', left: 16, bottom: 50, fontFamily: mono, fontSize: 10, color: muted, background: paper, border: `1px solid ${rule}`, borderRadius: 4, padding: '4px 8px' }}>{toast}</div>
         )}
 
         {/* palette */}

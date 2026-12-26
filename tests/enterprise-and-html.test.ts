@@ -296,4 +296,34 @@ describe('Server /api/html/{inspect,open,save} round-trip', () => {
     expect(diskHtml).toContain('<p>AFTER</p>');
     expect(diskHtml).toContain('Updated Platform ADR');
   });
+
+  it('resets a populated live IR file to a blank diagram via POST /api/ir/reset', async () => {
+    const port = (srv.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+    const liveJson = join(dir, 'reset-test.json');
+
+    // Populate first
+    const patchRes = await fetch(`${base}/api/ir/patch?file=${encodeURIComponent(liveJson)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ops: [{ op: 'add_node', id: 'old1', label: 'Old Node', x: 80, y: 80 }] }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    // Reset
+    const resetRes = await fetch(`${base}/api/ir/reset?file=${encodeURIComponent(liveJson)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Fresh Diagram' }),
+    });
+    expect(resetRes.status).toBe(200);
+    const cleared = await resetRes.json() as DiagramIR;
+    expect(cleared.meta.title).toBe('Fresh Diagram');
+    expect(cleared.nodes).toEqual([]);
+    expect(cleared.edges).toEqual([]);
+    expect(cleared.zones).toEqual([]);
+
+    // Subsequent GET /api/ir stays blank
+    const getRes = await fetch(`${base}/api/ir?file=${encodeURIComponent(liveJson)}`);
+    const after = await getRes.json() as DiagramIR;
+    expect(after.nodes).toEqual([]);
+  });
 });

@@ -74,11 +74,44 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
   const [drag, setDrag] = useState<DragState | null>(null);
   const [conn, setConn] = useState<ConnState | null>(null);
   const [view, setView] = useState({ x: 0, y: 0, z: 1 });
+  const [panMode, setPanMode] = useState(false);
+  const [spacePan, setSpacePan] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const panRef = useRef<{
+    pointerId: number;
+    startClientX: number; startClientY: number;
+    viewX: number; viewY: number;
+    canvasX: number; canvasY: number;
+    fromEmpty: boolean;
+    moved: boolean;
+  } | null>(null);
+  const touchPtsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    dist: number; midX: number; midY: number;
+    viewX: number; viewY: number; viewZ: number;
+  } | null>(null);
   const [editing, setEditing] = useState<{ x: number; y: number; value: string } | null>(null);
   const [renaming, setRenaming] = useState<{ kind: 'node' | 'zone' | 'edge'; id: string; value: string; x: number; y: number } | null>(null);
 
   const dark = theme === 'dark';
   const skin = dark ? DARK_SKIN : LIGHT_SKIN;
+  const handActive = panMode || spacePan;
+
+  const zoomBy = useCallback((factor: number) => {
+    const svg = svgRef.current;
+    const rect = svg?.getBoundingClientRect();
+    setView(v => {
+      const nz = Math.min(3, Math.max(0.2, +(v.z * factor).toFixed(3)));
+      if (!rect) return { ...v, z: nz };
+      const mx = rect.width / 2, my = rect.height / 2;
+      const wx = mx / v.z + v.x, wy = my / v.z + v.y;
+      return { z: nz, x: wx - mx / nz, y: wy - my / nz };
+    });
+  }, []);
+
+  const resetZoom = useCallback(() => {
+    setView(v => ({ ...v, z: 1 }));
+  }, []);
 
   // Live provisional IR during drag or resize so orthogonal routes reshape in real time
   const liveIR = useMemo<DiagramIR>(() => {
@@ -148,22 +181,22 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
   }, [view]);
 
   const startDragNode = useCallback((e: React.PointerEvent, node: NodeIR) => {
-    if (conn) return;
+    if (conn || handActive || e.button === 1) return;
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const p = toCanvas(e.clientX, e.clientY);
     setDrag({ kind: 'node', id: node.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origW: node.w, origH: node.h, moved: false });
     onSelect(node.id);
-  }, [conn, toCanvas, onSelect]);
+  }, [conn, handActive, toCanvas, onSelect]);
 
   const startDragZone = useCallback((e: React.PointerEvent, zone: ZoneIR) => {
-    if (conn) return;
+    if (conn || handActive || e.button === 1) return;
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const p = toCanvas(e.clientX, e.clientY);
     setDrag({ kind: 'zone', id: zone.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origW: zone.w, origH: zone.h, moved: false });
     onSelect(zone.id);
-  }, [conn, toCanvas, onSelect]);
+  }, [conn, handActive, toCanvas, onSelect]);
 
   const startResize = useCallback((e: React.PointerEvent, kind: 'resize-node' | 'resize-zone', id: string, w: number, h: number) => {
     e.stopPropagation();
@@ -182,6 +215,39 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
   }, [toCanvas]);
 
   const onPointerMove = useCallback((e: React.PointerEvent) => {
+    // 2-finger pinch-zoom + pan for touch screens (iPhone/iPad)
+    if (e.pointerType === 'touch' && touchPtsRef.current.has(e.pointerId)) {
+      touchPtsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPtsRef.current.size === 2 && pinchRef.current) {
+        const [a, b] = [...touchPtsRef.current.values()];
+        const dist = Math.max(10, Math.hypot(b.x - a.x, b.y - a.y));
+        const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+        const rect = svgRef.current?.getBoundingClientRect();
+        if (rect) {
+          const st = pinchRef.current;
+          const nz = Math.min(3, Math.max(0.2, st.viewZ * (dist / st.dist)));
+          const oldMidX = st.midX - rect.left, oldMidY = st.midY - rect.top;
+          const curMidX = midX - rect.left, curMidY = midY - rect.top;
+          const wx = oldMidX / st.viewZ + st.viewX;
+          const wy = oldMidY / st.viewZ + st.viewY;
+          setView({ z: nz, x: wx - curMidX / nz, y: wy - curMidY / nz });
+        }
+        return;
+      }
+    }
+    if (panRef.current && panRef.current.pointerId === e.pointerId) {
+      const ps = panRef.current;
+      const dxScreen = e.clientX - ps.startClientX;
+      const dyScreen = e.clientY - ps.startClientY;
+      if (!ps.moved && Math.hypot(dxScreen, dyScreen) >= 6) {
+        ps.moved = true;
+        setIsPanning(true);
+      }
+      if (ps.moved) {
+        setView(v => ({ ...v, x: ps.viewX - dxScreen / v.z, y: ps.viewY - dyScreen / v.z }));
+      }
+      return;
+    }
     if (drag) {
       const p = toCanvas(e.clientX, e.clientY);
       const moved = drag.moved || Math.hypot(p.x - drag.startX, p.y - drag.startY) > 2;
@@ -265,20 +331,71 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
   }, [toCanvas]);
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') {
+      touchPtsRef.current.delete(e.pointerId);
+      if (touchPtsRef.current.size < 2) pinchRef.current = null;
+    }
+    if (panRef.current && panRef.current.pointerId === e.pointerId) {
+      const ps = panRef.current;
+      panRef.current = null;
+      setIsPanning(false);
+      if (!ps.moved && ps.fromEmpty && !handActive) {
+        onSelect(null);
+        setEditing({ x: ps.canvasX, y: ps.canvasY, value: '' });
+      }
+      return;
+    }
     if (conn) finishConn(e);
     else endDrag();
-  }, [conn, finishConn, endDrag]);
+  }, [conn, finishConn, endDrag, handActive, onSelect]);
 
   const onCanvasDown = useCallback((e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') {
+      touchPtsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPtsRef.current.size === 2) {
+        const [a, b] = [...touchPtsRef.current.values()];
+        pinchRef.current = {
+          dist: Math.max(10, Math.hypot(b.x - a.x, b.y - a.y)),
+          midX: (a.x + b.x) / 2,
+          midY: (a.y + b.y) / 2,
+          viewX: view.x, viewY: view.y, viewZ: view.z,
+        };
+        panRef.current = null;
+        setDrag(null);
+        setIsPanning(true);
+        return;
+      }
+    }
+    // Middle-click, Space+drag, or PAN mode pans from anywhere on canvas
+    if (e.button === 1 || handActive) {
+      e.preventDefault();
+      (e.target as Element).setPointerCapture?.(e.pointerId);
+      panRef.current = {
+        pointerId: e.pointerId,
+        startClientX: e.clientX, startClientY: e.clientY,
+        viewX: view.x, viewY: view.y,
+        canvasX: 0, canvasY: 0,
+        fromEmpty: false, moved: true,
+      };
+      setIsPanning(true);
+      return;
+    }
     if (e.button !== 0) return;
     const p = toCanvas(e.clientX, e.clientY);
     const n = hitNode(p.x, p.y);
     if (!n) {
       e.preventDefault();
-      onSelect(null);
-      setEditing({ x: p.x, y: p.y, value: '' });
+      (e.target as Element).setPointerCapture?.(e.pointerId);
+      // Short click/tap opens inline node editor on pointerUp; dragging >=6px pans canvas!
+      panRef.current = {
+        pointerId: e.pointerId,
+        startClientX: e.clientX, startClientY: e.clientY,
+        viewX: view.x, viewY: view.y,
+        canvasX: p.x, canvasY: p.y,
+        fromEmpty: true, moved: false,
+      };
     }
-  }, [hitNode, onSelect, toCanvas]);
+  }, [hitNode, handActive, toCanvas, view.x, view.y, view.z]);
 
   // ---- inline rename editor (nodes, zones, edges) ----
   const openRenameFor = useCallback((id: string) => {
@@ -406,6 +523,34 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
     return () => window.removeEventListener('keydown', onKey);
   }, [selection, ir.nodes, ir.zones, ir.edges, onChange, onSelect, editing, renaming, openRenameFor]);
 
+  // ---- Space hold to pan + H pan toggle + zoom keys (+/- / 0) ----
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      if (editing || renaming) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Space' && !e.repeat) { e.preventDefault(); setSpacePan(true); return; }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === 'h' || e.key === 'H') { setPanMode(p => !p); return; }
+        if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomBy(1.15); return; }
+        if (e.key === '-') { e.preventDefault(); zoomBy(1 / 1.15); return; }
+        if (e.key === '0') { e.preventDefault(); resetZoom(); return; }
+      }
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePan(false);
+    };
+    const onBlur = () => setSpacePan(false);
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [editing, renaming, zoomBy, resetZoom]);
+
   // ---- wheel zoom / pan (native listener: React wheel is passive, preventDefault would warn) ----
   useEffect(() => {
     const svg = svgRef.current;
@@ -415,9 +560,12 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
       if (e.ctrlKey || e.metaKey) {
         const rect = svg.getBoundingClientRect();
         const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-        const nz = Math.min(2.5, Math.max(0.25, view.z * (e.deltaY < 0 ? 1.1 : 0.9)));
+        const nz = Math.min(3, Math.max(0.2, view.z * (e.deltaY < 0 ? 1.1 : 0.9)));
         const wx = mx / view.z + view.x, wy = my / view.z + view.y;
         setView({ z: nz, x: wx - mx / nz, y: wy - my / nz });
+      } else if (e.shiftKey && Math.abs(e.deltaX) < 0.5) {
+        // Shift + vertical mouse wheel → horizontal pan
+        setView(v => ({ ...v, x: v.x + e.deltaY / v.z }));
       } else {
         setView(v => ({ ...v, x: v.x + e.deltaX / v.z, y: v.y + e.deltaY / v.z }));
       }
@@ -453,10 +601,11 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
       <svg
         ref={svgRef}
         data-testid="canvas-svg"
-        style={{ width: '100%', height: '100%', touchAction: 'none', cursor: drag ? 'grabbing' : 'default' }}
+        style={{ width: '100%', height: '100%', touchAction: 'none', cursor: (drag || isPanning) ? 'grabbing' : handActive ? 'grab' : 'default' }}
         onPointerDown={onCanvasDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
       >
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.muted} /></marker>
@@ -772,6 +921,28 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
           onBlur={() => commitEditing('cancel')}
         />
       )}
+      {/* zoom & pan controls pill (bottom-left, accessible on desktop + iPhone) */}
+      <div data-testid="zoom-controls" style={{
+        position: 'absolute', left: 16, bottom: 14, display: 'flex', alignItems: 'center', gap: 2,
+        background: skin.paper, border: `1px solid ${skin.rule}`, borderRadius: 4, padding: '2px 4px',
+        fontFamily: skin.fonts.mono, fontSize: 10, color: skin.muted, zIndex: 20,
+      }}>
+        <button data-testid="pan-btn" title="Pan mode (H or hold Space)"
+          onClick={() => setPanMode(p => !p)}
+          style={{
+            fontFamily: skin.fonts.mono, fontSize: 9, letterSpacing: '0.06em',
+            color: panMode ? skin.accent : skin.muted,
+            background: panMode ? skin.accentTint : 'transparent',
+            border: 'none', borderRadius: 3, padding: '2px 6px', cursor: 'pointer',
+          }}>{panMode ? 'PAN ON' : 'PAN'}</button>
+        <span style={{ width: 1, height: 12, background: skin.rule, margin: '0 2px' }} />
+        <button data-testid="zoom-out-btn" title="Zoom out (-)" onClick={() => zoomBy(1 / 1.15)}
+          style={{ fontFamily: skin.fonts.mono, fontSize: 11, color: skin.muted, background: 'transparent', border: 'none', padding: '1px 6px', cursor: 'pointer' }}>−</button>
+        <button data-testid="zoom-reset-btn" title="Reset zoom (0)" onClick={resetZoom}
+          style={{ fontFamily: skin.fonts.mono, fontSize: 9, color: skin.ink, background: 'transparent', border: 'none', padding: '2px 5px', cursor: 'pointer', minWidth: 38 }}>{Math.round(view.z * 100)}%</button>
+        <button data-testid="zoom-in-btn" title="Zoom in (+)" onClick={() => zoomBy(1.15)}
+          style={{ fontFamily: skin.fonts.mono, fontSize: 11, color: skin.muted, background: 'transparent', border: 'none', padding: '1px 6px', cursor: 'pointer' }}>+</button>
+      </div>
     </div>
   );
 }

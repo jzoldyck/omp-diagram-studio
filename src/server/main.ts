@@ -14,7 +14,8 @@ import { ompAvailable, spawnOmpStream, PATCH_SCHEMA } from './omp-spawn';
 import { extractYieldData } from '../core/omp-server';
 import { renderSVG, exportHTML } from '../app/export';
 import { inspectHtmlDiagrams, extractIrFromHtml, patchHtmlWithDiagram } from '../app/html-roundtrip';
-import type { DiagramIR } from '../core/ir';
+import type { DiagramIR, DiagramType } from '../core/ir';
+import { emptyIR } from '../core/ir';
 import { IrStore, resolveIrFile, resolveHtmlFile, isDiagramIR } from './ir-store';
 import { listSessions, validSessionId } from './sessions';
 import { dispatchOrca, spawnOmpResume } from './orca-link';
@@ -130,6 +131,21 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, _path: strin
     const result = await irStore.patch(path, body);
     if ('error' in result) return send(res, 422, JSON.stringify(result));
     return send(res, 200, JSON.stringify(result));
+  }
+
+  if (pathOnly === '/api/ir/reset' && req.method === 'POST') {
+    let body: { file?: string; title?: string; type?: DiagramType } = {};
+    try {
+      const raw = (await readBody(req)).trim();
+      if (raw) body = JSON.parse(raw) as typeof body;
+    } catch { return send(res, 400, JSON.stringify({ error: 'bad JSON' })); }
+    let path: string;
+    try { path = resolveIrFile(urlObj.searchParams.get('file') ?? body.file ?? null, ROOT); }
+    catch (e) { return send(res, 400, JSON.stringify({ error: (e as Error).message })); }
+    const fresh = emptyIR(body.title?.trim() || 'Untitled diagram', body.type ?? 'architecture');
+    const result = await irStore.write(path, fresh);
+    if ('error' in result) return send(res, 400, JSON.stringify(result));
+    return send(res, 200, JSON.stringify(result.ir), 'application/json', { 'X-Diagram-File': path, 'X-Diagram-Rev': String(result.rev) });
   }
 
   if (pathOnly === '/api/sessions' && req.method === 'GET') {

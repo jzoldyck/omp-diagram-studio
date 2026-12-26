@@ -10,6 +10,7 @@ interface Args {
   html?: string;
   id?: string;
   index?: number;
+  title?: string;
   url?: string;
   ops?: string;
   opsFile?: string;
@@ -26,6 +27,7 @@ function parseArgs(argv: string[]): Args {
     else if (k === '--html') a.html = argv[++i];
     else if (k === '--id') a.id = argv[++i];
     else if (k === '--index') a.index = Number(argv[++i]);
+    else if (k === '--title') a.title = argv[++i];
     else if (k === '--url') a.url = argv[++i];
     else if (k === '--ops') a.ops = argv[++i];
     else if (k === '--ops-file') a.opsFile = argv[++i];
@@ -39,6 +41,7 @@ function parseArgs(argv: string[]): Args {
 
 const USAGE = `usage: npm run diagram -- <command> [flags]
   read      [--file <path>] [--url http://127.0.0.1:4177]                             print current IR JSON
+  reset     [--file <path>] [--title "<name>"] [--url …]                              clear live canvas to a blank new diagram
   patch     [--file <path>] [--ops '<json>' | --ops-file <path>] [--url …]            apply ops via /api/ir/patch
   export    [--file <path>] --format html|svg|json --out <path> [--url …]             fetch IR and export via /api/export
   open-html --html <path.html> [--id <id> | --index <n>] [--file <live.json>] [--url …] load diagram from HTML ADR into live studio
@@ -62,6 +65,18 @@ async function main(): Promise<void> {
 
   if (cmd === 'read') {
     console.log(JSON.stringify(await fetchIr(base, a), null, 2));
+    return;
+  }
+
+  if (cmd === 'reset' || cmd === 'clear') {
+    const res = await fetch(`${base}/api/ir/reset${qs(a)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: a.title }),
+    });
+    if (!res.ok) { console.error(`reset failed (${res.status}): ${await res.text()}`); process.exit(1); }
+    const data = await res.json() as { meta?: { title?: string } };
+    console.log(`reset canvas → "${data.meta?.title ?? 'Untitled diagram'}"`);
     return;
   }
 

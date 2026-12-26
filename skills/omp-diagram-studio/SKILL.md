@@ -3,7 +3,7 @@ name: omp-diagram-studio
 description: Co-edit local editorial and enterprise nested architecture diagrams live in omp-diagram-studio via structured JSON graph patches (/api/ir, /api/ir/patch, /api/export) and HTML ADR round-trips (/api/html/open, /api/html/save), fully compatible with the diagram-design skill while preserving human-pinned layouts. Use when the user asks to create, edit, sync, human-in-the-loop refine, or export a diagram in omp-diagram-studio or patch an SVG diagram inside an HTML ADR document.
 license: MIT
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # omp-diagram-studio
@@ -57,9 +57,17 @@ When the user has an HTML document containing an inline `<svg>` diagram (for exa
      ```
    - Only the selected diagram block (`<!-- omp-diagram-studio:begin ... --> ... <!-- omp-diagram-studio:end -->`) is replaced with the refreshed `<svg>` + lossless HTML-comment IR. All surrounding prose, CSS, and sections remain untouched, and no `<script>` tags are added (keeps `diagram-design/scripts/self_check.py` green).
 
-## 3. Always read the current Diagram IR first
+## 3. Creating a NEW diagram vs editing an existing one
 
-Before proposing or applying edits, fetch the live IR so you see existing node/zone IDs, coordinates, nesting, and **pinned nodes** (`"pinned": true`):
+- **Starting a NEW diagram**: `.studio-live.json` persists the previous diagram across browser reloads and sessions. Whenever the user asks to create a **new** diagram, **ALWAYS** either:
+  1. Reset the default live canvas first (`POST /api/ir/reset` — broadcasts a clean blank canvas via SSE):
+     ```bash
+     curl -fsS -X POST "${STUDIO_URL:-http://127.0.0.1:4177}/api/ir/reset" \
+       -H "Content-Type: application/json" \
+       -d '{"title":"New Diagram Title"}'
+     ```
+  2. **Or** target a dedicated new file (`?file=/path/to/my-diagram.json`) and give the user `http://127.0.0.1:4177/?file=/path/to/my-diagram.json`.
+- **Editing an existing diagram**: Always read the current Diagram IR first so you see existing node/zone IDs, coordinates, nesting, and **pinned nodes** (`"pinned": true`):
 
 ```bash
 curl -fsS "${STUDIO_URL:-http://127.0.0.1:4177}/api/ir"

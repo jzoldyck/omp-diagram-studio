@@ -62,6 +62,7 @@ Designed to pair directly with the **`diagram-design`** skill for human-in-the-l
 
 ```bash
 npm run diagram -- read --file /tmp/demo.json
+npm run diagram -- reset --file /tmp/demo.json --title "Fresh diagram"
 npm run diagram -- patch --file /tmp/demo.json --ops '[{"op":"add_node","id":"cli","label":"From CLI","x":400,"y":400}]'
 npm run diagram -- export --file /tmp/demo.json --format html --out /tmp/demo.html
 npm run diagram -- open-html --html /path/to/Architecture-Design.html
@@ -109,7 +110,7 @@ All drafting, auto-routing, tidy, theming, and exports work **100% offline**.
 | ⌘/Ctrl+E | export standalone HTML |
 | paste multiline | one node per line, `-` bullets stripped, `label: sublabel` split |
 
-Mouse: drag to move (auto-pin on drop, ◉ badge, overlap-deflect), drag the right-edge ring handle to connect port-to-port, wheel to pan, ⌘/Ctrl+wheel to zoom.
+Mouse & touch: drag empty paper (or hold `Space` / toggle `PAN` / middle-click) to pan; `wheel` / `Shift+wheel` to scroll vertically & horizontally; `⌘/Ctrl+wheel`, 2-finger pinch, or bottom-left `− / 100% / +` buttons to zoom; drag nodes/zones to move (auto-pin ◉), drag right-edge dot to connect port-to-port. Use **FILE ⌄ → NEW DIAGRAM** (or `/?new=1` / `POST /api/ir/reset`) to clear `.studio-live.json` and start a blank diagram.
 
 ## Export formats
 
