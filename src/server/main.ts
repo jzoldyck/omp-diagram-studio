@@ -3,7 +3,7 @@
  * Plain node:http — no framework. Binds 127.0.0.1 only (guardrail: never 0.0.0.0).
  */
 import { createServer, IncomingMessage, ServerResponse } from 'node:http';
-import { readFile, stat, writeFile, readdir } from 'node:fs/promises';
+import { readFile, stat, writeFile, readdir, rename } from 'node:fs/promises';
 import { join, extname, resolve, basename, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -13,8 +13,9 @@ import { buildPrompt, validatePatch, extractJson, runFixture } from '../core/omp
 import { ompAvailable, spawnOmpStream, PATCH_SCHEMA } from './omp-spawn';
 import { extractYieldData } from '../core/omp-server';
 import { renderSVG, exportHTML } from '../app/export';
+import { inspectHtmlDiagrams, extractIrFromHtml, patchHtmlWithDiagram } from '../app/html-roundtrip';
 import type { DiagramIR } from '../core/ir';
-import { IrStore, resolveIrFile } from './ir-store';
+import { IrStore, resolveIrFile, resolveHtmlFile, isDiagramIR } from './ir-store';
 import { listSessions, validSessionId } from './sessions';
 import { dispatchOrca, spawnOmpResume } from './orca-link';
 
@@ -264,6 +265,62 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, _path: strin
       const raw = await readFile(resolve(String(body.path)), 'utf8');
       return send(res, 200, raw, 'application/json');
     } catch { return send(res, 404, 'not found'); }
+  }
+
+  if (pathOnly === '/api/html/inspect' && req.method === 'POST') {
+    let body: { path?: string };
+    try { body = JSON.parse(await readBody(req)) as { path?: string }; } catch { return send(res, 400, JSON.stringify({ error: 'bad JSON' })); }
+    let htmlPath: string;
+    try { htmlPath = resolveHtmlFile(body?.path, ROOT); } catch (e) { return send(res, 400, JSON.stringify({ error: (e as Error).message })); }
+    try {
+      const raw = await readFile(htmlPath, 'utf8');
+      const diagrams = inspectHtmlDiagrams(raw);
+      return send(res, 200, JSON.stringify({ path: htmlPath, diagrams }));
+    } catch (e) {
+      return send(res, 404, JSON.stringify({ error: `cannot read HTML: ${(e as Error).message}` }));
+    }
+  }
+
+  if (pathOnly === '/api/html/open' && req.method === 'POST') {
+    let body: { path?: string; diagramId?: string; diagramIndex?: number; loadIntoLive?: boolean; file?: string };
+    try { body = JSON.parse(await readBody(req)) as typeof body; } catch { return send(res, 400, JSON.stringify({ error: 'bad JSON' })); }
+    let htmlPath: string;
+    try { htmlPath = resolveHtmlFile(body?.path, ROOT); } catch (e) { return send(res, 400, JSON.stringify({ error: (e as Error).message })); }
+    try {
+      const raw = await readFile(htmlPath, 'utf8');
+      const extracted = extractIrFromHtml(raw, { diagramId: body.diagramId, diagramIndex: body.diagramIndex });
+      if (body.loadIntoLive) {
+        const livePath = resolveIrFile(body.file ?? urlObj.searchParams.get('file'), ROOT);
+        await irStore.write(livePath, extracted.ir);
+      }
+      return send(res, 200, JSON.stringify({ path: htmlPath, ...extracted }));
+    } catch (e) {
+      return send(res, 422, JSON.stringify({ error: (e as Error).message }));
+    }
+  }
+
+  if (pathOnly === '/api/html/save' && req.method === 'POST') {
+    let body: { path?: string; ir?: unknown; diagramId?: string; diagramIndex?: number };
+    try { body = JSON.parse(await readBody(req)) as typeof body; } catch { return send(res, 400, JSON.stringify({ error: 'bad JSON' })); }
+    let htmlPath: string;
+    try { htmlPath = resolveHtmlFile(body?.path, ROOT); } catch (e) { return send(res, 400, JSON.stringify({ error: (e as Error).message })); }
+    if (!isDiagramIR(body.ir)) return send(res, 400, JSON.stringify({ error: 'valid DiagramIR required' }));
+    try {
+      const original = await readFile(htmlPath, 'utf8');
+      const { svg } = renderSVG(body.ir, { forExport: true, slug: body.diagramId });
+      const patched = patchHtmlWithDiagram(original, body.ir, svg, { diagramId: body.diagramId, diagramIndex: body.diagramIndex });
+      const tmpPath = `${htmlPath}.tmp-${process.pid}-${Date.now()}`;
+      await writeFile(tmpPath, patched.html, 'utf8');
+      await rename(tmpPath, htmlPath);
+      return send(res, 200, JSON.stringify({
+        saved: htmlPath,
+        diagramId: patched.diagramId,
+        diagramIndex: patched.diagramIndex,
+        bytes: Buffer.byteLength(patched.html, 'utf8'),
+      }));
+    } catch (e) {
+      return send(res, 422, JSON.stringify({ error: (e as Error).message }));
+    }
   }
 
   if (pathOnly === '/api/health') return send(res, 200, JSON.stringify({ ok: true, omp: await ompAvailable() }));

@@ -1,26 +1,34 @@
 /** E2E drive-through: draft → drag → routing → omp → export, with screenshots of every state. */
 import { chromium, type Browser, type Page } from 'playwright';
 import { strict as assert } from 'node:assert';
+import { rmSync } from 'node:fs';
 
 const BASE = 'http://127.0.0.1:4177';
 const SHOT = (name: string) => `screenshots/${name}.png`;
+// own scratch file so the drive starts empty regardless of the default live canvas
+const DRIVE_FILE = '/tmp/omp-drive-e2e.json';
 
-async function start(): Promise<{ browser: Browser; page: Page }> {
+async function start(): Promise<{ browser: Browser; page: Page; errors: string[] }> {
+  rmSync(DRIVE_FILE, { force: true });
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   const errors: string[] = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', e => errors.push(String(e)));
-  (page as unknown as { __errors: string[] }).__errors = errors;
-  await page.goto(BASE);
+  await page.goto(`${BASE}?file=${encodeURIComponent(DRIVE_FILE)}`);
   await page.waitForSelector('[data-testid="canvas-svg"]');
-  return { browser, page };
+  return { browser, page, errors };
+}
+
+/** Open the FILE dropdown then click an item inside it. */
+async function fileItem(page: Page, testid: string) {
+  await page.getByTestId('file-menu-btn').click();
+  await page.getByTestId(testid).click();
 }
 
 async function driveThrough() {
-  const { browser, page } = await start();
-  const errors = () => (page as unknown as { __errors: string[] }).__errors;
+  const { browser, page, errors } = await start();
 
   // 1. empty state
   await page.screenshot({ path: SHOT('01-empty') });
@@ -82,6 +90,12 @@ async function driveThrough() {
   await page.keyboard.press('Control+k');
   await page.waitForSelector('[data-testid="palette"]');
   await page.screenshot({ path: SHOT('06-palette') });
+  // 7b. highlight menu: jump to an element and pulse it
+  await page.keyboard.type('cache');
+  await page.getByTestId('palette-el-cache').click();
+  await page.waitForTimeout(150);
+  assert(await page.getByTestId('highlight-cache').isVisible(), 'palette highlight pulse on cache node');
+  assert((await page.getByTestId('inspector-bar').textContent())?.includes('cache'), 'palette jump selected cache node');
   await page.keyboard.press('Escape');
 
   // 8. skin toggle
@@ -133,15 +147,15 @@ async function driveThrough() {
 
   // 12. exports
   const download1 = page.waitForEvent('download');
-  await page.getByTestId('export-html').click();
+  await fileItem(page, 'export-html');
   const dl1 = await download1;
   await dl1.saveAs('screenshots/export-sample.html');
   const download2 = page.waitForEvent('download');
-  await page.getByTestId('export-svg').click();
+  await fileItem(page, 'export-svg');
   const dl2 = await download2;
   await dl2.saveAs('screenshots/export-sample.svg');
   const download3 = page.waitForEvent('download');
-  await page.getByTestId('export-png').click();
+  await fileItem(page, 'export-png');
   const dl3 = await download3;
   await dl3.saveAs('screenshots/export-sample.png');
 
@@ -153,7 +167,7 @@ async function driveThrough() {
   assert((await page.getByTestId('inspector-pill').textContent())?.includes('nodes'), 'persisted nodes');
 
   // console errors must be empty
-  assert.deepEqual(errors(), [], `console errors: ${errors().join('\n')}`);
+  assert.deepEqual(errors, [], `console errors: ${errors.join('\n')}`);
 
   await browser.close();
 }

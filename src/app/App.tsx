@@ -1,17 +1,27 @@
-/** App shell: toolbar + canvas + inspector pill + omp drawer + palette + persistence. */
+/** App shell: toolbar + contextual inspector + canvas + HTML ADR round-trip + omp drawer + palette. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DiagramIR, GraphOp } from '../core/ir';
-import { applyOps, invertOps, emptyIR, budgetWarnings, snap4 } from '../core/ir';
+import type { DiagramIR, GraphOp, DetailLevel } from '../core/ir';
+import { applyOps, invertOps, emptyIR, budgetWarnings, budgetLimits, snap4 } from '../core/ir';
 import { Canvas } from './Canvas';
+import { InspectorBar } from './InspectorBar';
 import { OmpPanel } from './OmpPanel';
 import { tidyLayout, contentBounds } from './tidy';
 import { verifyGeometry, routeAll, type Violation } from '../core/router';
 import { mermaidToIR, excalidrawToIR } from './import';
+import { extractIrFromHtml, patchHtmlWithDiagram } from './html-roundtrip';
+import { renderSVG } from './export';
 
 const LS_KEY = 'omp-diagram-studio:ir';
 const SAVE_DEBOUNCE_MS = 400;
 
 interface HistoryEntry { before: DiagramIR; forward: GraphOp[]; inverse: GraphOp[] }
+interface LinkedHtmlState {
+  mode: 'server' | 'browser';
+  path: string;
+  diagramId?: string;
+  diagramIndex?: number;
+  originalHtml?: string; // only for browser-uploaded HTML files
+}
 
 export function App() {
   const [ir, setIr] = useState<DiagramIR>(() => {
@@ -25,10 +35,11 @@ export function App() {
     return emptyIR();
   });
   const [liveFile, setLiveFile] = useState<string | null>(null);
-  const serverSyncRef = useRef<string>(''); // serialized IR last applied from the server (echo suppression)
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [linkedHtml, setLinkedHtml] = useState<LinkedHtmlState | null>(null);
+  const serverSyncRef = useRef<string>('');
+  const saveTimer = useRef<number | undefined>(undefined);
   const saveInFlight = useRef(false);
-  const [, setHistory] = useState<HistoryEntry[]>([]); // entries kept for undo; count not rendered
+  const [, setHistory] = useState<HistoryEntry[]>([]);
   const [, setRedoStack] = useState<HistoryEntry[]>([]);
   const [selection, setSelection] = useState<string | null>(null);
   const [renameTrigger, setRenameTrigger] = useState<{ nodeId: string; nonce: number } | null>(null);
@@ -44,6 +55,12 @@ export function App() {
   const [elapsed, setElapsed] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
+  const [highlight, setHighlight] = useState<{ id: string; nonce: number } | null>(null);
+  const highlightTimer = useRef<number | undefined>(undefined);
+  const [ompPreset, setOmpPreset] = useState<string | null>(null);
+  const [ompPresetNonce, setOmpPresetNonce] = useState(0);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [toast, setToast] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const irRef = useRef<DiagramIR>(ir);
@@ -59,11 +76,11 @@ export function App() {
   }, [ir]);
 
   useEffect(() => {
-    if (!liveFile) return;
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => {
+    if (liveFile === null) return; // '' = server default live file
+    clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
       const serialized = JSON.stringify(irRef.current);
-      if (serialized === serverSyncRef.current || saveInFlight.current) return; // no local delta / previous PUT pending
+      if (serialized === serverSyncRef.current || saveInFlight.current) return;
       saveInFlight.current = true;
       fetch(`/api/ir?file=${encodeURIComponent(liveFile)}`, {
         method: 'PUT',
@@ -71,44 +88,102 @@ export function App() {
         body: serialized,
       })
         .then(() => { serverSyncRef.current = serialized; })
-        .catch(() => { /* offline — localStorage backup still holds */ })
+        .catch(() => { /* offline */ })
         .finally(() => { saveInFlight.current = false; });
     }, SAVE_DEBOUNCE_MS);
-    return () => { if (saveTimer.current) clearTimeout(saveTimer.current); };
+    return () => clearTimeout(saveTimer.current);
   }, [ir, liveFile]);
 
-  // initial load from the server-backed file (?file= / ?open=), SSE subscription, echo suppression
+  // initial load from ?html=... (HTML ADR round-trip) and/or ?file= / ?open= (JSON live sync + SSE)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const htmlParam = params.get('html');
+    const diagramParam = params.get('diagram') ?? undefined;
     const fileParam = params.get('file') ?? params.get('open');
-    if (!fileParam) return;
-    setLiveFile(fileParam);
     let es: EventSource | null = null;
-    (async () => {
-      try {
-        const res = await fetch(`/api/ir?file=${encodeURIComponent(fileParam)}`);
-        if (res.ok) {
-          const loaded = await res.json() as DiagramIR;
-          if (loaded && loaded.version === 1) {
-            serverSyncRef.current = JSON.stringify(loaded);
-            setIr(loaded);
+
+    if (htmlParam) {
+      (async () => {
+        try {
+          const res = await fetch('/api/html/open', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: htmlParam, diagramId: diagramParam, loadIntoLive: Boolean(fileParam), file: fileParam ?? undefined }),
+          });
+          if (res.ok) {
+            const data = await res.json() as { path: string; ir: DiagramIR; diagramId: string; diagramIndex: number; source: string };
+            serverSyncRef.current = JSON.stringify(data.ir);
+            setIr(data.ir);
+            setLinkedHtml({ mode: 'server', path: data.path, diagramId: data.diagramId, diagramIndex: data.diagramIndex });
+            setToast(`opened HTML ADR (${data.source}): ${data.diagramId}`);
+          } else {
+            const err = await res.text();
+            setToast(`open HTML failed: ${err.slice(0, 120)}`);
           }
+        } catch (e) {
+          setToast(`open HTML failed: ${(e as Error).message}`);
         }
-      } catch { /* offline: localStorage fallback already loaded */ }
-      es = new EventSource(`/api/events?file=${encodeURIComponent(fileParam)}`);
+      })();
+    }
+
+    const connectSSE = (fileQ: string) => {
+      es = new EventSource(`/api/events${fileQ}`);
       es.addEventListener('ir_update', ev => {
         try {
           const payload = JSON.parse((ev as MessageEvent).data) as { ir: DiagramIR };
           if (payload.ir && payload.ir.version === 1) {
             const serialized = JSON.stringify(payload.ir);
-            if (serialized === serverSyncRef.current) return; // echo of our own PUT
+            if (serialized === serverSyncRef.current) return;
             serverSyncRef.current = serialized;
             setIr(payload.ir);
           }
         } catch { /* malformed event */ }
       });
-      es.onerror = () => { /* server closed / restarts — EventSource auto-reconnects */ };
-    })();
+      es.onerror = () => { /* auto-reconnect */ };
+    };
+
+    if (fileParam) {
+      setLiveFile(fileParam);
+      (async () => {
+        if (!htmlParam) {
+          try {
+            const res = await fetch(`/api/ir?file=${encodeURIComponent(fileParam)}`);
+            if (res.ok) {
+              const loaded = await res.json() as DiagramIR;
+              if (loaded && loaded.version === 1) {
+                serverSyncRef.current = JSON.stringify(loaded);
+                setIr(loaded);
+              }
+            }
+          } catch { /* offline */ }
+        }
+        connectSSE(`?file=${encodeURIComponent(fileParam)}`);
+      })();
+    } else if (!htmlParam) {
+      // no ?file=: hydrate the default live file so API/AI co-edits (POST /api/ir/patch on
+      // .studio-live.json) show up in the browser. Server content wins over the localStorage
+      // backup; shortcut: no merge — offline local-only work is kept only when the server
+      // file is empty. SSE always connects: the live file may be empty now but patched later,
+      // and events between the GET and subscribe must not be dropped. cancelled guards the
+      // unmount race (EventSource + setState after unmount).
+      let cancelled = false;
+      connectSSE('');
+      (async () => {
+        try {
+          const res = await fetch('/api/ir');
+          if (res.ok && !cancelled) {
+            const loaded = await res.json() as DiagramIR;
+            if (loaded && loaded.version === 1 &&
+                (loaded.nodes.length > 0 || loaded.edges.length > 0 || loaded.zones.length > 0)) {
+              serverSyncRef.current = JSON.stringify(loaded);
+              setIr(loaded);
+            }
+          }
+        } catch { /* offline */ }
+        if (!cancelled) setLiveFile('');
+      })();
+      return () => { cancelled = true; es?.close(); };
+    }
     return () => { es?.close(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -134,6 +209,71 @@ export function App() {
     };
     input.click();
   }, []);
+
+  const openHtmlFile = useCallback(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.html,.htm,text/html';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const rawHtml = await file.text();
+        const extracted = extractIrFromHtml(rawHtml);
+        serverSyncRef.current = JSON.stringify(extracted.ir);
+        setIr(extracted.ir);
+        setLinkedHtml({
+          mode: 'browser',
+          path: file.name,
+          diagramId: extracted.diagramId,
+          diagramIndex: extracted.diagramIndex,
+          originalHtml: rawHtml,
+        });
+        setToast(`opened ${file.name} (${extracted.source}: ${extracted.ir.zones.length} zones, ${extracted.ir.nodes.length} nodes)`);
+      } catch (e) {
+        setToast(`open HTML failed: ${(e as Error).message}`);
+      }
+    };
+    input.click();
+  }, []);
+
+  const saveBackHtml = useCallback(async () => {
+    if (!linkedHtml) return;
+    if (linkedHtml.mode === 'server') {
+      try {
+        const res = await fetch('/api/html/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: linkedHtml.path,
+            ir: irRef.current,
+            diagramId: linkedHtml.diagramId,
+            diagramIndex: linkedHtml.diagramIndex,
+          }),
+        });
+        const data = await res.json() as { saved?: string; bytes?: number; error?: string };
+        if (!res.ok) { setToast(`save HTML failed: ${data.error ?? res.status}`); return; }
+        setToast(`saved back to ${data.saved} (${data.bytes} bytes)`);
+      } catch (e) {
+        setToast(`save HTML failed: ${(e as Error).message}`);
+      }
+    } else if (linkedHtml.originalHtml) {
+      const { svg } = renderSVG(irRef.current, { forExport: true, slug: linkedHtml.diagramId });
+      const patched = patchHtmlWithDiagram(linkedHtml.originalHtml, irRef.current, svg, {
+        diagramId: linkedHtml.diagramId,
+        diagramIndex: linkedHtml.diagramIndex,
+      });
+      setLinkedHtml(prev => prev ? { ...prev, originalHtml: patched.html } : prev);
+      const blob = new Blob([patched.html], { type: 'text/html' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = linkedHtml.path;
+      a.click();
+      URL.revokeObjectURL(url);
+      setToast(`downloaded patched ${linkedHtml.path}`);
+    }
+  }, [linkedHtml]);
 
   const mutate = useCallback((ops: GraphOp[]) => {
     setIr(prev => {
@@ -166,6 +306,23 @@ export function App() {
       return r.slice(0, -1);
     });
   }, []);
+
+  const addZone = useCallback((parentId?: string) => {
+    const parent = parentId ? irRef.current.zones.find(z => z.id === parentId) : undefined;
+    const id = `z_${Date.now().toString(36)}${irRef.current.zones.length}`;
+    const x = parent ? snap4(parent.x + 20) : 80;
+    const y = parent ? snap4(parent.y + 36) : 80;
+    const w = parent ? Math.max(160, snap4(parent.w - 40)) : 360;
+    const h = parent ? Math.max(112, snap4(parent.h - 56)) : 240;
+    mutate([{ op: 'add_zone', id, label: parent ? 'Nested group' : 'Container', parent: parent?.id ?? null, x, y, w, h }]);
+    setSelection(id);
+  }, [mutate]);
+
+  const toggleDetail = useCallback(() => {
+    const next: DetailLevel = (irRef.current.meta.detail ?? 'balanced') === 'balanced' ? 'faithful' : 'balanced';
+    mutate([{ op: 'update_meta', detail: next }]);
+    setToast(`detail mode: ${next}`);
+  }, [mutate]);
 
   const violations = useMemo<{ v: Violation[]; routesOK: boolean }>(() => {
     const { routes } = routeAll(ir);
@@ -241,7 +398,6 @@ export function App() {
   const doTidy = useCallback(() => {
     const { ir: tidied, moved } = tidyLayout(ir);
     if (moved) {
-      // record as explicit move ops (pins everything the tidy touched)
       const ops: GraphOp[] = tidied.nodes.map(n => ({ op: 'move_node', id: n.id, x: n.x, y: n.y }));
       setIr(prev => {
         const { applied } = applyOps(prev, ops);
@@ -269,21 +425,21 @@ export function App() {
       const text = await file.text();
       const imported = format === 'mermaid' ? mermaidToIR(text) : excalidrawToIR(text);
       if (!imported.nodes.length) { setToast('import: no nodes found in file'); return; }
-      // replace current diagram content but keep meta/title editable — ops-based: remove all, add all
       const ops: GraphOp[] = [
         ...ir.nodes.map(n => ({ op: 'remove_node' as const, id: n.id })),
+        ...ir.zones.map(z => ({ op: 'remove_zone' as const, id: z.id })),
+        ...imported.zones.map(z => ({ op: 'add_zone' as const, id: z.id, label: z.label, x: z.x, y: z.y, w: z.w, h: z.h })),
         ...imported.nodes.map(n => ({ op: 'add_node' as const, id: n.id, label: n.label, sublabel: n.sublabel, tag: n.tag, role: n.role, x: n.x, y: n.y, zone: n.zone })),
         ...imported.edges.map(e => ({ op: 'add_edge' as const, id: e.id, source: e.source, target: e.target, label: e.label, style: e.style })),
-        ...imported.zones.map(z => ({ op: 'add_zone' as const, id: z.id, label: z.label, x: z.x, y: z.y, w: z.w, h: z.h })),
         { op: 'update_meta', title: imported.meta.title },
       ];
       mutate(ops);
       setToast(`imported ${imported.nodes.length} nodes from ${format}`);
     };
     input.click();
-  }, [ir.nodes, mutate]);
+  }, [ir.nodes, ir.zones, mutate]);
 
-  // ---- paste bullets (keyboard: Cmd/Ctrl+V on empty canvas) ----
+  // ---- paste bullets ----
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -291,9 +447,8 @@ export function App() {
       const text = e.clipboardData?.getData('text/plain') ?? '';
       if (!text.trim()) return;
       const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-      if (lines.length < 2) return; // single lines are handled by the inline editor
+      if (lines.length < 2) return;
       e.preventDefault();
-      // place each pasted node in the first free grid slot (avoid stacking on existing nodes)
       const irNow = irRef.current;
       const nodeW = 160, nodeH = 72, gap = 24;
       const overlaps = (x: number, y: number) => irNow.nodes.some(n =>
@@ -306,7 +461,7 @@ export function App() {
         if (cursor.x > 1400) { cursor.x = 80; cursor.y += nodeH + gap + 48; }
         const op = {
           op: 'add_node' as const, id: `p${Date.now().toString(36)}${i}`,
-          label: label.slice(0, 60), sublabel: sub?.slice(0, 60),
+          label: label.slice(0, 80), sublabel: sub?.slice(0, 240),
           x: snap4(cursor.x), y: snap4(cursor.y),
         };
         cursor.x += nodeW + gap;
@@ -319,7 +474,7 @@ export function App() {
     return () => window.removeEventListener('paste', onPaste);
   }, [mutate]);
 
-  // ---- PNG export client-side (render SVG → canvas → blob) ----
+  // ---- PNG / HTML / SVG / JSON export ----
   const doExportPng = useCallback(async () => {
     try {
       const res = await fetch('/api/export', {
@@ -377,23 +532,50 @@ export function App() {
     setRenameTrigger({ nodeId: selection, nonce: renameNonce.current });
   }, [selection]);
 
+  const detail = ir.meta.detail ?? 'balanced';
+  const lim = budgetLimits(detail);
+
+  // REDRAW · DESIGN preset: one-tap omp instruction encoding the diagram-design editorial
+  // output spec (zoning, roles/statuses, audience naming, degrade ladder, fidelity ledger).
+  // Naming honors ir.meta.detail: faithful keeps technical sublabels; balanced applies the
+  // degrade ladder before collapsing.
+  const REDRAW_PROMPT = useMemo(() => [
+    'Redraw this diagram to the diagram-design editorial spec (human-in-the-loop: I will review your proposed ops before applying).',
+    'Keep every node/zone/edge id and pinned:true positions; never delete elements the story needs.',
+    'Zoning: if more than 9 nodes, every node sits in a labeled zone (2-4 top-level zones, nesting up to depth 6); collapse leaf clusters that do not carry the story.',
+    'Roles input/backend/store/external/focal/security (max 2 focal); statuses active/target/proposed/retiring only where true; tags <=8 chars.',
+    `Audience=mixed naming: expand acronyms once; ${detail === 'faithful' ? 'keep technical sublabels/namespaces that change a decision' : 'drop ports/versions unless they change a decision'}; edge labels <=14 chars, plain verbs (verifies/writes/notifies).`,
+    `Respect the ${detail} detail budget (${lim.nodes} nodes / ${lim.edges} arrows); if over, apply the degrade ladder: decorative -> exact duplicates -> leaf clusters -> degree-1 sinks -> split overview+detail.`,
+    'Notes: report every cut as a fidelity ledger (merged/collapsed/dropped/kept-in-full).',
+  ].join(' '), [detail, lim.nodes, lim.edges]);
+
+  const openOmp = useCallback((preset?: string) => {
+    setOmpPreset(preset ?? null);
+    setOmpPresetNonce(n => n + 1); // re-clicking REDRAW · DESIGN re-applies even for the same text
+    setShowOmp(true);
+  }, []);
+
   // ---- global keys ----
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key === 'k') { e.preventDefault(); setPaletteOpen(p => !p); return; }
+      if (e.key === '?') { setHelpOpen(h => !h); return; }
+      if (e.key === 'r' && !mod && !e.shiftKey && !e.altKey) { openOmp(REDRAW_PROMPT); return; }
+      if (mod && e.altKey && e.key.toLowerCase() === 'r') { e.preventDefault(); openOmp(REDRAW_PROMPT); return; }
       if (mod && e.key === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
       if (mod && (e.key === 'Z' && e.shiftKey || e.key === 'y')) { e.preventDefault(); redo(); return; }
+      if (mod && e.key === 's' && linkedHtml) { e.preventDefault(); void saveBackHtml(); return; }
       if (mod && e.key === 'e') { e.preventDefault(); doExport('html'); return; }
       if (e.key === 't' && !mod) { doTidy(); return; }
       if (e.key === 'f' && !mod) { doFit(); return; }
-      if (e.key === 'Escape') { setPaletteOpen(false); setShowOmp(false); setSelection(null); return; }
+      if (e.key === 'Escape') { setPaletteOpen(false); setShowOmp(false); setFileMenuOpen(false); setHelpOpen(false); setSelection(null); return; }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, doExport, doTidy, doFit]);
+  }, [undo, redo, doExport, doTidy, doFit, linkedHtml, saveBackHtml, openOmp, REDRAW_PROMPT]);
 
   const rule = theme === 'dark' ? 'rgba(245,245,245,0.12)' : 'rgba(45,49,66,0.12)';
   const paper = theme === 'dark' ? '#2d3142' : '#f5f5f5';
@@ -405,15 +587,21 @@ export function App() {
 
   const geoOK = violations.v.length === 0;
   const pill = geoOK
-    ? `geometry: clean · budget: ${ir.nodes.length}/9 nodes · ${ir.edges.length}/12 arrows`
+    ? `geometry: clean · ${detail}: ${ir.nodes.length}/${lim.nodes} nodes · ${ir.edges.length}/${lim.edges} arrows · ${ir.zones.length} zones`
     : `geometry: ${violations.v.map(x => `r${x.rule}${x.edgeId ? ':' + x.edgeId : ''}`).join(',')} · ${budget[0] ?? ''}`;
 
   const paletteCommands = useMemo(() => [
+    { label: 'Add zone / container', key: '', run: () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined) },
+    { label: 'Toggle detail mode (balanced/faithful)', key: '', run: toggleDetail },
+    { label: 'Open HTML ADR…', key: '', run: openHtmlFile },
+    ...(linkedHtml ? [{ label: 'Save back to HTML ADR', key: '⌘S', run: () => void saveBackHtml() }] : []),
     { label: 'Tidy layout', key: 'T', run: doTidy },
     { label: 'Fit to view', key: 'F', run: doFit },
-    { label: 'Ask omp…', key: 'O', run: () => setShowOmp(true) },
-    { label: 'Rename node', key: '', run: triggerRename },
-    { label: 'Toggle dark drafting', key: 'D', run: () => setTheme(t => t === 'light' ? 'dark' : 'light') },
+    { label: 'Ask omp…', key: '', run: () => openOmp() },
+    { label: 'Redraw with diagram-design (omp)', key: 'R', run: () => openOmp(REDRAW_PROMPT) },
+    { label: 'Keyboard & mouse cheatsheet', key: '?', run: () => setHelpOpen(true) },
+    { label: 'Rename selected', key: '⏎', run: triggerRename },
+    { label: 'Toggle dark drafting', key: '', run: () => setTheme(t => t === 'light' ? 'dark' : 'light') },
     { label: 'Export HTML', key: '⌘E', run: () => doExport('html') },
     { label: 'Export SVG', key: '', run: () => doExport('svg') },
     { label: 'Export PNG', key: '', run: () => doExport('png') },
@@ -423,53 +611,190 @@ export function App() {
     { label: 'Save JSON', key: '', run: () => doExport('json') },
     { label: 'Undo', key: '⌘Z', run: undo },
     { label: 'Redo', key: '⇧⌘Z', run: redo },
-  ], [doTidy, doFit, doExport, undo, redo, doImport, triggerRename, openJson]);
+  ], [addZone, selection, ir.zones, toggleDetail, openHtmlFile, linkedHtml, saveBackHtml, doTidy, doFit, doExport, undo, redo, doImport, triggerRename, openJson, openOmp]);
 
   const filteredCommands = paletteCommands.filter(c => c.label.toLowerCase().includes(paletteQuery.toLowerCase()));
 
-  const applyTheme = useCallback(() => {
-    mutate([{ op: 'update_meta', title: ir.meta.title, subtitle: ir.meta.subtitle }]);
-    setIr(prev => ({ ...prev, meta: { ...prev.meta, theme: theme } }));
-  }, [ir.meta, mutate, theme]);
+  // palette element menu: jump to + highlight any node, zone, or edge
+  const highlightElement = useCallback((id: string) => {
+    setSelection(id);
+    const nonce = Date.now();
+    setHighlight({ id, nonce });
+    clearTimeout(highlightTimer.current);
+    highlightTimer.current = window.setTimeout(() => setHighlight(h => (h?.nonce === nonce ? null : h)), 1600);
+  }, []);
+  const paletteElements = useMemo(() => [
+    ...ir.nodes.map(n => ({ id: n.id, kind: 'node', label: n.label })),
+    ...ir.zones.map(z => ({ id: z.id, kind: 'zone', label: z.label })),
+    ...ir.edges.map(e => ({ id: e.id, kind: 'edge', label: e.label ? `${e.source} → ${e.target} · ${e.label}` : `${e.source} → ${e.target}` })),
+  ], [ir.nodes, ir.zones, ir.edges]);
+  const filteredElements = paletteElements.filter(el => `${el.label} ${el.id}`.toLowerCase().includes(paletteQuery.toLowerCase()));
 
-  useEffect(() => { applyTheme(); }, [theme]); // eslint-disable-line react-hooks/exhaustive-deps
+  const applyTheme = useCallback(() => {
+    setIr(prev => prev.meta.theme === theme ? prev : ({ ...prev, meta: { ...prev.meta, theme } }));
+  }, [theme]);
+
+  useEffect(() => { applyTheme(); }, [applyTheme]);
+
+  // FILE menu: everything file-level (open/import/export) collapsed out of the toolbar
+  const fileMenuItems: [string, () => void, string, string][] = [
+    ['OPEN HTML', openHtmlFile, 'open-html', ''],
+    ...(linkedHtml ? [['SAVE HTML', () => void saveBackHtml(), 'save-html', '⌘S'] as [string, () => void, string, string]] : []),
+    ['OPEN JSON', openJson, 'open-json', ''],
+    ['IMPORT MERMAID', () => doImport('mermaid'), 'import-mermaid', ''],
+    ['IMPORT EXCALIDRAW', () => doImport('excalidraw'), 'import-excalidraw', ''],
+    ['EXPORT HTML', () => doExport('html'), 'export-html', '⌘E'],
+    ['EXPORT SVG', () => doExport('svg'), 'export-svg', ''],
+    ['EXPORT PNG', () => doExport('png'), 'export-png', ''],
+    ['SAVE JSON', () => doExport('json'), 'export-json', ''],
+  ];
+  const toolbarBtn = (label: string, fn: () => void, tid: string) => (
+    <button key={tid} data-testid={tid} onClick={fn} style={{
+      fontFamily: mono, fontSize: 10, letterSpacing: '0.06em', whiteSpace: 'nowrap',
+      color: muted, background: 'transparent', border: '1px solid transparent',
+      borderRadius: 4, padding: '4px 7px', cursor: 'pointer',
+    }}>{label}</button>
+  );
+  const divider = <span style={{ width: 1, height: 18, background: rule, margin: '0 8px', flexShrink: 0 }} />;
 
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: paper, color: ink, fontFamily: sans }}>
-      {/* toolbar */}
-      <div data-testid="toolbar" style={{ height: 44, borderBottom: `1px solid ${rule}`, display: 'flex', alignItems: 'center', gap: 4, padding: '0 16px', flexShrink: 0 }}>
-        <span style={{ fontFamily: "'Instrument Serif', serif", fontSize: 15 }}>Drafting Table</span>
-        <span style={{ fontFamily: mono, fontSize: 9, color: muted, marginLeft: 8, letterSpacing: '0.1em' }}>{ir.type.toUpperCase()}</span>
+      {/* toolbar: brand · edit · ai · view · file-menu · palette */}
+      <div data-testid="toolbar" style={{ height: 44, borderBottom: `1px solid ${rule}`, display: 'flex', alignItems: 'center', gap: 4, padding: '0 16px', flexShrink: 0, overflowX: 'auto' }}>
+        <span style={{ fontFamily: "'Instrument Serif', serif", fontSize: 15, whiteSpace: 'nowrap' }}>Drafting Table</span>
+        <span style={{ fontFamily: mono, fontSize: 9, color: muted, marginLeft: 8, letterSpacing: '0.1em', whiteSpace: 'nowrap' }}>{ir.type.toUpperCase()}</span>
         <span style={{ flex: 1 }} />
-        {([
-          ['TIDY', doTidy, 'tidy-btn'], ['FIT', doFit, 'fit-btn'],
-          ['UNDO', undo, 'undo-btn'], ['REDO', redo, 'redo-btn'],
-          ['ASK OMP', () => setShowOmp(true), 'omp-open'],
-          ...(selection ? [['RENAME', triggerRename, 'rename-btn'] as [string, () => void, string]] : []),
-          [`SKIN: ${theme.toUpperCase()}`, () => setTheme(t => t === 'light' ? 'dark' : 'light'), 'skin-btn'],
-          ['OPEN JSON', openJson, 'open-json'],
-          ['MERMAID', () => doImport('mermaid'), 'import-mermaid'], ['EXCALIDRAW', () => doImport('excalidraw'), 'import-excalidraw'],
-          ['HTML', () => doExport('html'), 'export-html'], ['SVG', () => doExport('svg'), 'export-svg'], ['PNG', () => doExport('png'), 'export-png'], ['JSON', () => doExport('json'), 'export-json'],
-        ] as [string, () => void, string][]).map(([label, fn, tid]) => (
-          <button key={tid} data-testid={tid} onClick={fn} style={{ fontFamily: mono, fontSize: 10, letterSpacing: '0.06em', color: muted, background: 'transparent', border: '1px solid transparent', borderRadius: 4, padding: '4px 8px', cursor: 'pointer' }}>{label}</button>
-        ))}
+        {toolbarBtn('+ ZONE', () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined), 'add-zone-btn')}
+        {toolbarBtn('TIDY', doTidy, 'tidy-btn')}
+        {toolbarBtn('FIT', doFit, 'fit-btn')}
+        {toolbarBtn('UNDO', undo, 'undo-btn')}
+        {toolbarBtn('REDO', redo, 'redo-btn')}
+        {selection && toolbarBtn('RENAME', triggerRename, 'rename-btn')}
+        {divider}
+        {toolbarBtn('ASK OMP', () => openOmp(), 'omp-open')}
+        {toolbarBtn('REDRAW · DESIGN', () => openOmp(REDRAW_PROMPT), 'omp-redraw')}
+        {divider}
+        {toolbarBtn(`DETAIL: ${detail.toUpperCase()}`, toggleDetail, 'detail-btn')}
+        {toolbarBtn(`SKIN: ${theme.toUpperCase()}`, () => setTheme(t => t === 'light' ? 'dark' : 'light'), 'skin-btn')}
+        {divider}
+        <button data-testid="file-menu-btn" onClick={() => setFileMenuOpen(o => !o)} style={{ fontFamily: mono, fontSize: 10, letterSpacing: '0.06em', color: muted, background: 'transparent', border: `1px solid ${rule}`, borderRadius: 4, padding: '4px 8px', cursor: 'pointer', whiteSpace: 'nowrap' }}>FILE ⌄</button>
+        <button data-testid="help-btn" onClick={() => setHelpOpen(h => !h)} style={{ fontFamily: mono, fontSize: 10, color: muted, background: 'transparent', border: `1px solid ${rule}`, borderRadius: 4, padding: '4px 8px', cursor: 'pointer' }}>?</button>
         <button data-testid="palette-btn" onClick={() => setPaletteOpen(p => !p)} style={{ fontFamily: mono, fontSize: 10, color: muted, background: 'transparent', border: `1px solid ${rule}`, borderRadius: 4, padding: '4px 8px', cursor: 'pointer' }}>⌘K</button>
       </div>
+
+      {/* keyboard & mouse cheatsheet */}
+      {helpOpen && (
+        <>
+          <div onClick={() => setHelpOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 55 }} />
+          <div data-testid="help-sheet" style={{ position: 'absolute', left: '50%', top: 60, transform: 'translateX(-50%)', width: 580, maxHeight: 'calc(100vh - 130px)', overflowY: 'auto', background: paper, border: `1px solid ${rule}`, borderRadius: 8, padding: 14, zIndex: 58 }}>
+            <div style={{ fontFamily: mono, fontSize: 9, color: muted, letterSpacing: '0.08em', marginBottom: 6 }}>KEYBOARD & MOUSE</div>
+            {([
+              ['GENERAL', [
+                ['⌘/Ctrl+K', 'command palette (filter; click element = select + pulse highlight)'],
+                ['R · ⌘/Ctrl+Alt+R', 'REDRAW · DESIGN preset in the omp drawer'],
+                ['⌘/Ctrl+Z', 'undo'],
+                ['⌘/Ctrl+Shift+Z · ⌘/Ctrl+Y', 'redo'],
+                ['T', 'tidy layout (pinned nodes keep their position)'],
+                ['F', 'fit to view'],
+                ['⌘/Ctrl+E', 'export HTML'],
+                ['⌘/Ctrl+S', 'save back to linked HTML ADR'],
+                ['Esc', 'close palette / drawer / FILE menu / sheet, clear selection'],
+              ]],
+              ['NODE SELECTED', [
+                ['Enter', 'inline rename'],
+                ['←↑↓→', 'nudge 4px (grid)'],
+                ['1–7', 'role: focal · backend · store · external · input · optional · security'],
+                ['⌘/Ctrl+D', 'duplicate (+40,+40)'],
+                ['Del / Backspace', 'delete node + its edges'],
+              ]],
+              ['ZONE SELECTED', [
+                ['←↑↓→', 'move 4px (children move with it)'],
+                ['Del / Backspace', 'delete zone (nodes inside stay)'],
+              ]],
+              ['EDGE SELECTED', [
+                ['Del / Backspace', 'delete edge'],
+              ]],
+              ['TYPING (inline editor)', [
+                ['Enter', 'commit node (or rename)'],
+                ['Tab', 'commit node + connect edge to parent'],
+                ['Esc', 'cancel'],
+              ]],
+              ['MOUSE', [
+                ['click empty + type', 'create node there'],
+                ['drag node/zone', 'move (drop auto-pins ◉)'],
+                ['right port dot', 'drag edge port→port'],
+                ['double-click', 'inline rename'],
+                ['corner dot (selected)', 'resize'],
+                ['wheel · ⌘+wheel', 'pan · zoom'],
+              ]],
+            ] as [string, [string, string][]][]).map(([section, rows]) => (
+              <div key={section} style={{ marginBottom: 10 }}>
+                <div style={{ fontFamily: mono, fontSize: 9, color: muted, letterSpacing: '0.08em', borderTop: `1px solid ${rule}`, paddingTop: 8, marginBottom: 2 }}>{section}</div>
+                {rows.map(([key, desc]) => (
+                  <div key={key} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '2px 0', fontSize: 12 }}>
+                    <span style={{ fontFamily: mono, fontSize: 10, color: ink, whiteSpace: 'nowrap' }}>{key}</span>
+                    <span style={{ color: muted, textAlign: 'right' }}>{desc}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* FILE dropdown (open/import/export) */}
+      {fileMenuOpen && (
+        <>
+          <div onClick={() => setFileMenuOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 55 }} />
+          <div data-testid="file-menu" style={{ position: 'fixed', top: 42, right: 16, zIndex: 60, background: paper, border: `1px solid ${rule}`, borderRadius: 8, padding: 10, minWidth: 230, display: 'flex', flexDirection: 'column', gap: 2, boxShadow: '0 4px 16px rgba(0,0,0,0.14)' }}>
+            {fileMenuItems.map(([label, fn, tid, key]) => (
+              <button key={tid} data-testid={tid} onClick={() => { fn(); setFileMenuOpen(false); }} style={{
+                display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%',
+                background: 'transparent', border: 'none', color: tid === 'save-html' ? accent : ink,
+                fontFamily: mono, fontSize: 10, letterSpacing: '0.06em', padding: '5px 4px', cursor: 'pointer', textAlign: 'left',
+              }}>
+                <span>{label}</span>
+                {key && <span style={{ color: muted, fontSize: 9 }}>{key}</span>}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* linked HTML ADR banner */}
+      {linkedHtml && (
+        <div data-testid="html-link-bar" style={{ fontFamily: mono, fontSize: 9, color: muted, padding: '4px 16px', borderBottom: `1px solid ${rule}`, display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span>HTML ADR: <strong style={{ color: ink }}>{linkedHtml.path}</strong>{linkedHtml.diagramId ? ` · #${linkedHtml.diagramId}` : ''}</span>
+          <span style={{ opacity: 0.7 }}>({linkedHtml.mode === 'server' ? 'in-place patch on save' : 'downloads patched HTML'})</span>
+        </div>
+      )}
+
+      {/* contextual inspector for selected node / zone / edge */}
+      <InspectorBar
+        ir={ir}
+        selection={selection}
+        onChange={mutate}
+        onAddChildZone={pid => addZone(pid)}
+        onClearSelection={() => setSelection(null)}
+        theme={theme}
+      />
 
       {/* budget nudge */}
       {budget.length > 0 && (
         <div data-testid="budget-nudge" style={{ fontFamily: mono, fontSize: 9, color: accent, padding: '4px 16px', borderBottom: `1px solid ${rule}` }}>
-          {budget.join(' · ')} — ask omp to split into Overview + Detail?
+          {budget.join(' · ')} — switch to DETAIL: FAITHFUL or ask omp to split into Overview + Detail?
         </div>
       )}
 
       {/* canvas + drawer */}
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
         <Canvas ir={ir} onChange={mutate} selection={selection} onSelect={setSelection} theme={theme}
-          renameTrigger={renameTrigger} onRenameDone={() => setRenameTrigger(null)} />
+          renameTrigger={renameTrigger} onRenameDone={() => setRenameTrigger(null)} highlight={highlight} />
         {showOmp && (
           <OmpPanel
             ir={ir} pendingOps={pendingOps} status={ompStatus} statusMsg={ompMsg} elapsed={elapsed}
+            key={ompPresetNonce}
+            initialInstruction={ompPreset}
             onPrompt={askOmp} onCancel={cancelOmp} onApply={applyPending} onDiscard={discardPending}
             onToggleOp={idx => setDisabledOps(prev => { const n = new Set(prev); if (n.has(idx)) n.delete(idx); else n.add(idx); return n; })}
             disabledOps={disabledOps} theme={theme}
@@ -500,6 +825,7 @@ export function App() {
               onChange={e => setPaletteQuery(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Enter' && filteredCommands[0]) { filteredCommands[0].run(); setPaletteOpen(false); setPaletteQuery(''); }
+                else if (e.key === 'Enter' && filteredElements[0]) { highlightElement(filteredElements[0].id); setPaletteOpen(false); setPaletteQuery(''); }
                 else if (e.key === 'Escape') { setPaletteOpen(false); setPaletteQuery(''); }
               }}
               style={{ width: '100%', border: 'none', outline: 'none', background: 'transparent', color: ink, fontFamily: mono, fontSize: 12 }}
@@ -510,6 +836,18 @@ export function App() {
                   onClick={() => { c.run(); setPaletteOpen(false); setPaletteQuery(''); }}
                   style={{ padding: '4px 0', cursor: 'pointer', fontSize: 12, display: 'flex', justifyContent: 'space-between' }}>
                   <span>{c.label}</span><span style={{ fontFamily: mono, fontSize: 9, color: muted }}>{c.key}</span>
+                </div>
+              ))}
+              {filteredElements.length > 0 && (
+                <div style={{ borderTop: `1px solid ${rule}`, marginTop: 8, paddingTop: 6, fontFamily: mono, fontSize: 9, color: muted, letterSpacing: '0.08em' }}>
+                  HIGHLIGHT · JUMP TO ELEMENT
+                </div>
+              )}
+              {filteredElements.map(el => (
+                <div key={el.id} data-testid={`palette-el-${el.id}`}
+                  onClick={() => { highlightElement(el.id); setPaletteOpen(false); setPaletteQuery(''); }}
+                  style={{ padding: '3px 0', cursor: 'pointer', fontSize: 12, display: 'flex', justifyContent: 'space-between' }}>
+                  <span>{el.label}</span><span style={{ fontFamily: mono, fontSize: 9, color: muted }}>{el.kind}</span>
                 </div>
               ))}
             </div>

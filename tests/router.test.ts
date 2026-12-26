@@ -1,7 +1,7 @@
 /** Unit tests: router + geometry verifier (6 rules). */
 import { describe, it, expect } from 'vitest';
 import { emptyIR, applyOps, type DiagramIR } from '../src/core/ir';
-import { routeAll, verifyGeometry, computeAttachPoints, ptsToPath } from '../src/core/router';
+import { routeAll, verifyGeometry, computeAttachPoints, ptsToPath, pathWithHops } from '../src/core/router';
 
 function buildFixture(): DiagramIR {
   const { ir } = applyOps(emptyIR('Auth flow', 'architecture'), [
@@ -86,6 +86,40 @@ describe('router', () => {
     ]).ir;
     const { routes } = routeAll(ir);
     expect(routes.get('c1')?.d.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it('carries segIdx on every hop when one edge hops several crossings (blank-page regression)', () => {
+    const { ir } = applyOps(emptyIR('Hop stress', 'architecture'), [
+      { op: 'add_node', id: 'a', label: 'A', role: 'input', x: 80, y: 260 },
+      { op: 'add_node', id: 'b', label: 'B', role: 'backend', x: 800, y: 260 },
+      { op: 'add_node', id: 'c1', label: 'C1', role: 'backend', x: 320, y: 40 },
+      { op: 'add_node', id: 'c2', label: 'C2', role: 'backend', x: 480, y: 40 },
+      { op: 'add_node', id: 'c3', label: 'C3', role: 'backend', x: 640, y: 40 },
+      { op: 'add_node', id: 'd1', label: 'D1', role: 'store', x: 320, y: 520 },
+      { op: 'add_node', id: 'd2', label: 'D2', role: 'store', x: 480, y: 520 },
+      { op: 'add_node', id: 'd3', label: 'D3', role: 'store', x: 640, y: 520 },
+      { op: 'add_edge', id: 'e_long', source: 'a', target: 'b', style: 'dashed' },
+      { op: 'add_edge', id: 'e_v1', source: 'c1', target: 'd1' },
+      { op: 'add_edge', id: 'e_v2', source: 'c2', target: 'd2' },
+      { op: 'add_edge', id: 'e_v3', source: 'c3', target: 'd3' },
+    ]);
+    const { routes } = routeAll(ir);
+    const r = routes.get('e_long')!;
+    expect(r.hops.length).toBe(3);
+    expect(r.hops.every(h => h.segIdx !== undefined)).toBe(true);
+    const d = pathWithHops(r); // threw `Cannot read properties of undefined (reading 'cx')` before the fix
+    expect(d.length).toBeGreaterThan(0);
+
+    // Also verify pathWithHops on a short-jog route (pts has a 4px vertical jog dropped by trimmedSegs) and reverse horizontal direction
+    const synthetic = {
+      ...r,
+      pts: [{ x: 600, y: 100 }, { x: 400, y: 100 }, { x: 400, y: 104 }, { x: 100, y: 104 }],
+      points: [{ x: 600, y: 100 }, { x: 400, y: 100 }, { x: 400, y: 104 }, { x: 100, y: 104 }],
+      segs: [{ x1: 600, y1: 100, x2: 408, y2: 100, horizontal: true }, { x1: 392, y1: 104, x2: 100, y2: 104, horizontal: true }],
+      hops: [{ cx: 500, cy: 100, vertical: false, segIdx: 0 }, { cx: 250, cy: 104, vertical: false, segIdx: 1 }],
+    };
+    const revPath = pathWithHops(synthetic);
+    expect(revPath).toContain('a 8,8 0 0,0 -16,0');
   });
 
   it('handles 9-node stress grid with zero overlap/diagonal violations', () => {

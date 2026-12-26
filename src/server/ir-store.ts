@@ -40,6 +40,19 @@ export function resolveIrFile(fileParam: string | null | undefined, root: string
   throw new Error('file must live under the project folder, $HOME, or /tmp');
 }
 
+/** Resolve an HTML ADR path against ROOT/HOME//tmp; rejects /, traversal, and non-.html targets. */
+export function resolveHtmlFile(fileParam: string | null | undefined, root: string): string {
+  if (!fileParam || !String(fileParam).trim()) throw new Error('html path required');
+  const raw = String(fileParam).trim();
+  const abs = raw.startsWith('~')
+    ? resolve(raw.replace(/^~\/?/, homedir() + '/'))
+    : isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
+  if ((!/\.html?$/i.test(abs)) || abs === resolve('/')) throw new Error('file must be an .html path');
+  const under = (base: string) => abs === base || abs.startsWith(base + '/');
+  if (under(root) || under(homedir()) || under(tmpdir())) return abs;
+  throw new Error('file must live under the project folder, $HOME, or /tmp');
+}
+
 /** True when an object plausibly validates as a v1 DiagramIR. */
 export function isDiagramIR(obj: unknown): obj is DiagramIR {
   if (!obj || typeof obj !== 'object') return false;

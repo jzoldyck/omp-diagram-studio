@@ -1,14 +1,14 @@
 ---
 name: omp-diagram-studio
-description: Co-edit local editorial architecture, flowchart, data-flow, layer-stack, and swimlane diagrams live in omp-diagram-studio via structured JSON graph patches (/api/ir, /api/ir/patch, /api/export) while preserving human-pinned node layouts. Use when the user asks to create, update, sync, or export a diagram in omp-diagram-studio.
+description: Co-edit local editorial and enterprise nested architecture diagrams live in omp-diagram-studio via structured JSON graph patches (/api/ir, /api/ir/patch, /api/export) and HTML ADR round-trips (/api/html/open, /api/html/save), fully compatible with the diagram-design skill while preserving human-pinned layouts. Use when the user asks to create, edit, sync, human-in-the-loop refine, or export a diagram in omp-diagram-studio or patch an SVG diagram inside an HTML ADR document.
 license: MIT
 metadata:
-  version: "1.0.1"
+  version: "1.3.0"
 ---
 
 # omp-diagram-studio
 
-Co-edit diagrams live with the user inside a local **omp-diagram-studio** browser canvas without destroying their manual layout.
+Co-edit diagrams live with the user inside a local **omp-diagram-studio** browser canvas without destroying their manual layout. Output is 100% compatible with the **`diagram-design`** skill (accessible `<svg>` with `<title>` first child, 4px grid, editorial skins, monochrome icons, orthogonal routing, bottom legend strip, zero extra `<script>` tags so `diagram-design/scripts/self_check.py` passes cleanly).
 
 ## 1. Check or start the local studio server (on-demand)
 
@@ -35,19 +35,39 @@ curl -fsS "${STUDIO_URL:-http://127.0.0.1:4177}/api/health"
   - Poll `GET http://127.0.0.1:4177/api/health` for a few seconds until ready, then tell the user to open `http://127.0.0.1:4177`.
 - **Stopping**: The server is on-demand only (never auto-starts on boot). When the user asks to stop/close the studio, stop only the `src/server/main.ts` process listening on port 4177.
 
-## 2. Always read the current Diagram IR first
+## 2. Human-in-the-loop HTML ADR round-trip (compatible with `diagram-design`)
 
-Before proposing or applying edits, fetch the live IR so you see existing node IDs, coordinates, zones, and **pinned nodes** (`"pinned": true`):
+When the user has an HTML document containing an inline `<svg>` diagram (for example, an Architecture Design / ADR doc generated with the **`diagram-design`** skill):
+
+1. **Open the HTML diagram in the Studio**:
+   ```bash
+   # Via API (or CLI: npm run diagram -- open-html --html /path/to/Architecture-Design.html)
+   curl -fsS -X POST "${STUDIO_URL:-http://127.0.0.1:4177}/api/html/open" \
+     -H "Content-Type: application/json" \
+     -d '{"path":"/path/to/Architecture-Design.html","loadIntoLive":true}'
+   ```
+   - Give the user the direct browser URL:
+     `http://127.0.0.1:4177/?html=/path/to/Architecture-Design.html`
+   - If the HTML already contains an embedded `<!-- omp-diagram-ir:v1 ... -->` comment, extraction is **lossless**.
+   - If it is a raw `<svg>` without an IR comment, the server runs the SVG-to-IR extractor to reconstruct nested zones, nodes, semantic statuses, and edges so the user can drag, resize, rename, and adjust styles immediately.
+2. **Save back into the HTML ADR in-place**:
+   - The user clicks **`SAVE HTML`** (or `⌘/Ctrl+S`) in the Studio toolbar, **or** the agent runs:
+     ```bash
+     npm run diagram -- save-html --html /path/to/Architecture-Design.html
+     ```
+   - Only the selected diagram block (`<!-- omp-diagram-studio:begin ... --> ... <!-- omp-diagram-studio:end -->`) is replaced with the refreshed `<svg>` + lossless HTML-comment IR. All surrounding prose, CSS, and sections remain untouched, and no `<script>` tags are added (keeps `diagram-design/scripts/self_check.py` green).
+
+## 3. Always read the current Diagram IR first
+
+Before proposing or applying edits, fetch the live IR so you see existing node/zone IDs, coordinates, nesting, and **pinned nodes** (`"pinned": true`):
 
 ```bash
-# Default live canvas (.studio-live.json):
 curl -fsS "${STUDIO_URL:-http://127.0.0.1:4177}/api/ir"
-
-# Or a specific diagram JSON file (?file=<path>):
+# Or a specific diagram JSON file:
 curl -fsS "${STUDIO_URL:-http://127.0.0.1:4177}/api/ir?file=/path/to/diagram.json"
 ```
 
-## 3. Apply structured graph patches (live SSE sync)
+## 4. Apply structured graph patches (live SSE sync)
 
 Send `GraphOp[]` to `POST /api/ir/patch` (the browser canvas updates immediately via SSE):
 
@@ -56,37 +76,45 @@ curl -fsS -X POST "${STUDIO_URL:-http://127.0.0.1:4177}/api/ir/patch" \
   -H "Content-Type: application/json" \
   -d '{
     "ops": [
-      {"op":"add_node","id":"cache","label":"Redis Cache","sublabel":"TTL 60s","role":"store","x":360,"y":240},
-      {"op":"add_edge","id":"e_api_cache","source":"api","target":"cache","label":"lookup","style":"default"}
+      {"op":"update_meta","detail":"faithful","legend":true},
+      {"op":"add_zone","id":"z_cloud","label":"Cloud Region","icon":"cloud","x":320,"y":280,"w":760,"h":380},
+      {"op":"add_zone","id":"z_cluster","label":"App Cluster","parent":"z_cloud","icon":"kubernetes","meta":"ns-prod","x":340,"y":316,"w":520,"h":320},
+      {"op":"add_node","id":"worker","label":"Async Worker","sublabel":"autoscaled pool\nreplaces legacy cron","role":"backend","status":"target","x":364,"y":360,"w":220,"h":76,"zone":"z_cluster"},
+      {"op":"add_edge","id":"e_poll","source":"z_cluster","target":"worker","label":"dispatch · ack","style":"link","bidirectional":true}
     ],
-    "notes": "Added Redis cache beside API"
+    "notes": "Added nested cluster container and target worker pool"
   }'
 ```
 
-*(Append `?file=/path/to/diagram.json` to target a specific diagram file, or run `npm run diagram -- patch --ops '[...]'` from the repo directory.)*
-
 ### Allowed `GraphOp` vocabulary
 
-- `add_node`: `{ op, id, label, sublabel?, tag?, role?, x?, y?, zone? }`
-- `update_node`: `{ op, id, label?, sublabel?, tag?, role?, zone? }`
+- `add_node`: `{ op, id, label, sublabel?, tag?, role?, status?, icon?, align?, x?, y?, w?, h?, zone? }`
+- `update_node`: `{ op, id, label?, sublabel?, tag?, role?, status?, icon?, align?, w?, h?, zone? }`
 - `move_node`: `{ op, id, x, y }`
+- `resize_node`: `{ op, id, w, h }`
 - `remove_node`: `{ op, id }`
-- `add_edge`: `{ op, id, source, target, label?, style? }`
-- `update_edge`: `{ op, id, label?, style? }`
+- `add_edge`: `{ op, id, source, target, label?, style?, bidirectional?, sourceDir?, targetDir? }` (`source`/`target` can be a node ID **or** a zone ID)
+- `update_edge`: `{ op, id, label?, style?, bidirectional?, sourceDir?, targetDir? }`
 - `remove_edge`: `{ op, id }`
-- `add_zone`: `{ op, id, label, x, y, w, h }`
+- `add_zone`: `{ op, id, label, x, y, w, h, parent?, meta?, icon?, style?, align?, cutout?, points? }` (nested containers up to depth 6; use `cutout: { corner: "top-left"|"top-right"|"bottom-left"|"bottom-right", w, h }` for seamless L-shaped containers `┘ └ ┐ ┌`, or `points: [[x,y],...]` for arbitrary closed orthogonal polygons)
+- `update_zone`: `{ op, id, label?, meta?, parent?, icon?, style?, align?, cutout?, points?, x?, y?, w?, h? }`
+- `move_zone`: `{ op, id, dx, dy }` (moves zone + all nested child zones and nodes together)
+- `resize_zone`: `{ op, id, w, h, x?, y? }`
 - `remove_zone`: `{ op, id }`
-- `update_meta`: `{ op, title?, subtitle? }`
+- `update_meta`: `{ op, title?, subtitle?, detail?, legend? }`
 
-### Roles, edge styles, and guardrails
+### Vocabulary & `diagram-design` guardrails
 
 - **Node `role`**: `focal` | `backend` | `store` | `external` | `input` | `optional` | `security`
-- **Edge `style`**: `default` | `accent` | `link` | `dashed`
+- **Node `status`** (migration / lifecycle semantics): `default` | `active` (sage green) | `target` (dashed blue) | `proposed` (warm amber) | `retiring` (dashed red)
+- **Zone `style`**: `default` | `dashed` | `tinted` | `active` | `target` | `proposed` | `retiring`
+- **Edge `style`**: `default` | `accent` | `link` | `dashed`; set `bidirectional: true` for `<-->`
+- **Icons** (monochrome `diagram-design` set): `user`, `users`, `admin`, `robot`, `lock`, `shield`, `key`, `cloud`, `server`, `vm`, `container`, `pod`, `database`, `queue`, `cache`, `gateway`, `firewall`, `api`, `pipeline`, `git-branch`, `monitoring`, `azure`, `aws`, `github`, `docker`, `kubernetes`, `directory`
+- **Detail budget (`meta.detail`)**: `balanced` (≤9 nodes, ≤12 edges, ≤3 zones), `faithful` (≤24 nodes, ≤32 edges, nested zoned enterprise architectures per `diagram-design/references/output-spec.md`), `simplified` (≤7 nodes, ≤9 edges)
 - **Preserve pins**: **NEVER** emit `move_node` for any node with `"pinned": true` unless the user explicitly asks to move or re-layout it.
-- **No overlaps**: Place new nodes on a 4px grid (`x`, `y` multiples of 4) with clear spacing (~240px horizontal, ~140px vertical; default node size is `160x72`).
-- **Editorial budget**: Aim for <= 9 nodes, <= 12 edges, <= 2 `focal` nodes, and <= 3 zones per diagram. Keep edge labels concise (<= 14 chars) and node `tag` <= 8 chars.
+- **4px grid**: Keep all `x`, `y`, `w`, `h` multiples of 4 and leave ≥32px header room at the top of any zone for its title/meta.
 
-## 4. Export standalone HTML / SVG / JSON
+## 5. Export standalone HTML / SVG / JSON
 
 ```bash
 npm run diagram -- export --format html --out /tmp/diagram.html
@@ -94,4 +122,4 @@ npm run diagram -- export --format svg  --out /tmp/diagram.svg
 npm run diagram -- export --format json --out /tmp/diagram.json
 ```
 
-Pass `--file /path/to/diagram.json` and/or `--url http://...` as needed.
+Exported standalone HTML embeds the lossless IR in an HTML comment and passes `diagram-design/scripts/self_check.py`.

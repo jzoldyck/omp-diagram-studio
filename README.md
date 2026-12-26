@@ -37,7 +37,7 @@ npm test            # 58 unit + integration tests
 npx tsx tests/e2e/drive.spec.ts   # full E2E drive (needs the server running + playwright chromium)
 ```
 
-By default the server binds `127.0.0.1` only (`HOST=<private-lan-ip> ./start.sh` is supported for trusted LAN use; `0.0.0.0` is refused). It serves the built UI and these local endpoints: `/api/omp` (bridge), `/api/export` (html/svg/json/png handoff), `/api/files` (read-only directory browser), `/api/ir` + `/api/ir/patch` (server-backed Diagram IR files), `/api/events` (SSE live sync), `/api/sessions` (Orca/OMP session browser).
+By default the server binds `127.0.0.1` only (`HOST=<private-lan-ip> ./start.sh` is supported for trusted LAN use; `0.0.0.0` is refused). It serves the built UI and these local endpoints: `/api/omp` (bridge), `/api/export` (html/svg/json/png handoff), `/api/files` (read-only directory browser), `/api/ir` + `/api/ir/patch` (server-backed Diagram IR files), `/api/events` (SSE live sync), `/api/sessions` (Orca/OMP session browser), and `/api/html/{inspect,open,save}` (in-place HTML ADR round-trip).
 
 ## Live-sync IR files (`.studio-live.json`)
 
@@ -48,14 +48,30 @@ The studio can keep the diagram in a server-backed JSON file so any client (brow
 - Every `PUT /api/ir` and `POST /api/ir/patch` writes atomically and broadcasts an `ir_update` SSE event; external writes to the file are also pushed (fs.watch, self-writes suppressed by content hash).
 - Agents/CLIs edit via `POST /api/ir/patch` with `{ ops, notes }` — the same validated graph-op vocabulary as the omp bridge; pinned nodes stay put unless explicitly moved.
 
+## Enterprise Nested Architecture & HTML ADR Round-Trip (`v1.2.0`)
+
+Designed to pair directly with the **`diagram-design`** skill for human-in-the-loop editing of real architecture documents (e.g. multi-section HTML ADRs):
+
+- **Multi-level nested & L-shaped containers (up to depth 6)** — `parent` hierarchy on zones, **seamless L-shaped containers** (`cutout: { corner: 'top-left'|'top-right'|'bottom-left'|'bottom-right', w, h }` → `┘ └ ┐ ┌` with rounded `r=8` corners and an interactive canvas elbow drag handle) plus arbitrary orthogonal polygon zones (`points`), right-aligned namespace/metadata tags (`meta`), monochrome `diagram-design` icons (`azure`, `kubernetes`, `github`, `users`, `lock`, …), drag a container header to move the container and all nested children together (skipping nodes outside the L-shape cutout!), or resize with the bottom-right handle.
+- **Migration & lifecycle semantic statuses** — `active` (sage), `target` (dashed blue), `proposed` (warm amber), `retiring` (dashed red) on both nodes and zones, with an automatic horizontal bottom legend strip in export (`SKILL.md §6`).
+- **Container-attached & bidirectional arrows** — connect edges to/from containers as well as leaf nodes, toggle bidirectional `<-->` arrows, and override source/target port sides (`auto|left|right|top|bottom`) from the contextual Inspector bar.
+- **HTML ADR Round-Trip (passes `diagram-design/scripts/self_check.py`)** — open any `.html` file via `OPEN HTML` or `/?html=/path/to/Architecture-Design.html` (lossless if embedded `<!-- omp-diagram-ir:v1 ... -->` comment exists, or automatic SVG-to-IR heuristic extraction for existing `<svg>` files), refine layout visually, and click **`SAVE HTML`** (`⌘/Ctrl+S`) or run `npm run diagram -- save-html --html ...` to patch ONLY that diagram block back in-place without touching surrounding ADR prose or adding any `<script>` tags.
+- **Detail budget modes** — toggle `DETAIL: BALANCED` (≤9 nodes) vs `DETAIL: FAITHFUL` (≤24 nodes, nested zoned enterprise topologies per `diagram-design/references/output-spec.md`).
+
 ### CLI
 
 ```bash
 npm run diagram -- read --file /tmp/demo.json
 npm run diagram -- patch --file /tmp/demo.json --ops '[{"op":"add_node","id":"cli","label":"From CLI","x":400,"y":400}]'
-npm run diagram -- export --file /tmp/demo.json --format svg --out /tmp/demo.svg
+npm run diagram -- export --file /tmp/demo.json --format html --out /tmp/demo.html
+npm run diagram -- open-html --html /path/to/Architecture-Design.html
+npm run diagram -- save-html --html /path/to/Architecture-Design.html
 # add --url http://127.0.0.1:4177 to target a different local server instance
 ```
+
+## REDRAW · DESIGN (diagram-design alignment)
+
+Toolbar button **REDRAW · DESIGN** (palette: "Redraw with diagram-design (omp)", shortcut `R` / `⌘/Ctrl+Alt+R`) opens the OMP drawer pre-filled with an instruction that encodes the diagram-design editorial output spec: mandatory zoning above 9 nodes, role/status vocabularies, detail-aware naming, the detail-budget degrade ladder, and a fidelity ledger in `notes`. You still review every proposed op (APPLY/DISCARD) — nothing is applied automatically, and pinned nodes stay put. Pair it with the Session selector (Orca chat / OMP resume) to redraw with your chat-session and project context in mind.
 
 ## Linked sessions in ASK OMP
 
@@ -85,6 +101,8 @@ All drafting, auto-routing, tidy, theming, and exports work **100% offline**.
 | ⌘/Ctrl+D | duplicate node |
 | Del / Backspace | delete node (+ its edges) |
 | ⌘/Ctrl+K | command palette |
+| ? | keyboard & mouse cheatsheet |
+| R · ⌘/Ctrl+Alt+R | REDRAW · DESIGN preset (opens omp drawer pre-filled) |
 | ⌘/Ctrl+Z / ⇧⌘Z | undo / redo |
 | T | tidy layout (re-bands unpinned nodes; pins kept) |
 | F | fit to view |

@@ -1,12 +1,18 @@
 /**
- * Canvas scene: SVG rendering of the IR with live drag, pan/zoom, quick-add, quick-connect.
- * The signature moment: drag a node → orthogonal routes reshape in real time.
+ * Canvas scene: SVG rendering of the IR with live drag (nodes + nested zones), resize handles,
+ * pan/zoom, quick-add, quick-connect (nodes & zones), inline rename (nodes, zones, edges),
+ * semantic migration statuses, icons, multi-line sublabels, and bidirectional orthogonal arrows.
  */
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
-import type { DiagramIR, NodeIR, GraphOp, NodeRole } from '../core/ir';
-import { snap4, DEFAULT_W, DEFAULT_H } from '../core/ir';
+import type { DiagramIR, NodeIR, ZoneIR, EdgeIR, GraphOp, NodeRole, ZoneCutoutCorner } from '../core/ir';
+import {
+  snap4, DEFAULT_W, DEFAULT_H, MIN_NODE_W, MIN_NODE_H, MIN_ZONE_W, MIN_ZONE_H,
+  sortZonesByDepth, zoneDepth, descendantZoneIds, isNodeInZone,
+  zonePolygonPoints, roundedPolygonPath, zoneHeaderRect, zoneElbowPoint, pointInPolygon, clampCutout,
+} from '../core/ir';
 import { routeAll, pathWithHops, computeAttachPoints } from '../core/router';
-import { LIGHT_SKIN, DARK_SKIN, roleTreatment, darkRoleTreatment } from './skin';
+import { ICONS } from '../core/icons';
+import { LIGHT_SKIN, DARK_SKIN, statusTreatment, zoneTreatment } from './skin';
 import { STARTERS } from './starters';
 
 interface CanvasProps {
@@ -15,15 +21,19 @@ interface CanvasProps {
   selection: string | null;
   onSelect: (id: string | null) => void;
   theme: 'light' | 'dark';
-  /** External trigger: set to a node id to open the inline rename editor for it (toolbar/palette). */
   renameTrigger?: { nodeId: string; nonce: number } | null;
   onRenameDone?: () => void;
+  /** transient pulse overlay (SMIL animate, self-clearing in App) from palette jump-to-element */
+  highlight?: { id: string; nonce: number } | null;
 }
 
 interface DragState {
+  kind: 'node' | 'zone' | 'resize-node' | 'resize-zone' | 'zone-elbow';
   id: string;
-  startX: number; startY: number; // pointer at drag start (canvas coords)
-  curX: number; curY: number;     // pointer now (canvas coords)
+  startX: number; startY: number;
+  curX: number; curY: number;
+  origW: number; origH: number;
+  elbowCorner?: ZoneCutoutCorner;
   moved: boolean;
 }
 
@@ -40,28 +50,94 @@ export function textWidthBudget(label: string, fontSize: number): number {
   return Math.ceil(em * fontSize);
 }
 
-export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger, onRenameDone }: CanvasProps) {
+function SvgIcon({ name, x, y, size, color }: { name?: string; x: number; y: number; size: number; color: string }) {
+  if (!name) return null;
+  const def = ICONS[name];
+  if (!def) return null;
+  const scale = size / 24;
+  return (
+    <g
+      transform={`translate(${x},${y}) scale(${scale})`}
+      fill={def.mode === 'fill' ? color : 'none'}
+      stroke={def.mode === 'stroke' ? color : undefined}
+      strokeWidth={def.mode === 'stroke' ? 1.6 : undefined}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ pointerEvents: 'none' }}
+      dangerouslySetInnerHTML={{ __html: def.body }}
+    />
+  );
+}
+
+export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger, onRenameDone, highlight }: CanvasProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [conn, setConn] = useState<ConnState | null>(null);
   const [view, setView] = useState({ x: 0, y: 0, z: 1 });
   const [editing, setEditing] = useState<{ x: number; y: number; value: string } | null>(null);
-  const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
+  const [renaming, setRenaming] = useState<{ kind: 'node' | 'zone' | 'edge'; id: string; value: string; x: number; y: number } | null>(null);
 
-  const skin = theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
-  const treat = useCallback((role: string) => theme === 'dark' ? darkRoleTreatment(skin, role) : roleTreatment(skin, role), [skin, theme]);
+  const dark = theme === 'dark';
+  const skin = dark ? DARK_SKIN : LIGHT_SKIN;
 
-  // routes recompute on every IR change AND live during drag (pass provisional IR)
+  // Live provisional IR during drag or resize so orthogonal routes reshape in real time
   const liveIR = useMemo<DiagramIR>(() => {
     if (!drag || !drag.moved) return ir;
-    const node = ir.nodes.find(n => n.id === drag.id);
-    if (!node) return ir;
-    const nx = snap4(node.x + drag.curX - drag.startX), ny = snap4(node.y + drag.curY - drag.startY);
-    return { ...ir, nodes: ir.nodes.map(n => n.id === drag.id ? { ...n, x: nx, y: ny } : n) };
+    const dx = snap4(drag.curX - drag.startX);
+    const dy = snap4(drag.curY - drag.startY);
+    if (drag.kind === 'node') {
+      return { ...ir, nodes: ir.nodes.map(n => n.id === drag.id ? { ...n, x: snap4(n.x + dx), y: snap4(n.y + dy) } : n) };
+    }
+    if (drag.kind === 'resize-node') {
+      return {
+        ...ir,
+        nodes: ir.nodes.map(n => n.id === drag.id
+          ? { ...n, w: Math.max(MIN_NODE_W, snap4(drag.origW + dx)), h: Math.max(MIN_NODE_H, snap4(drag.origH + dy)) }
+          : n),
+      };
+    }
+    if (drag.kind === 'zone') {
+      const root = ir.zones.find(z => z.id === drag.id);
+      if (!root) return ir;
+      const desc = descendantZoneIds(ir.zones, root.id);
+      return {
+        ...ir,
+        zones: ir.zones.map(z => desc.has(z.id) ? { ...z, x: snap4(z.x + dx), y: snap4(z.y + dy) } : z),
+        nodes: ir.nodes.map(n => ((n.zone && desc.has(n.zone)) || isNodeInZone(n, root))
+          ? { ...n, x: snap4(n.x + dx), y: snap4(n.y + dy) }
+          : n),
+      };
+    }
+    if (drag.kind === 'resize-zone') {
+      return {
+        ...ir,
+        zones: ir.zones.map(z => z.id === drag.id
+          ? {
+              ...z,
+              w: Math.max(MIN_ZONE_W, snap4(drag.origW + dx)),
+              h: Math.max(MIN_ZONE_H, snap4(drag.origH + dy)),
+              cutout: z.cutout ? (clampCutout(Math.max(MIN_ZONE_W, snap4(drag.origW + dx)), Math.max(MIN_ZONE_H, snap4(drag.origH + dy)), z.cutout) ?? undefined) : undefined,
+            }
+          : z),
+      };
+    }
+    if (drag.kind === 'zone-elbow' && drag.elbowCorner) {
+      const corner = drag.elbowCorner;
+      const nw = corner === 'top-left' || corner === 'bottom-left' ? drag.origW + dx : drag.origW - dx;
+      const nh = corner === 'top-left' || corner === 'top-right' ? drag.origH + dy : drag.origH - dy;
+      return {
+        ...ir,
+        zones: ir.zones.map(z => z.id === drag.id
+          ? { ...z, cutout: clampCutout(z.w, z.h, { corner, w: nw, h: nh }) ?? z.cutout }
+          : z),
+      };
+    }
+    return ir;
   }, [ir, drag]);
 
   const { routes } = useMemo(() => routeAll(liveIR), [liveIR]);
   const attach = useMemo(() => computeAttachPoints(liveIR), [liveIR]);
+  const orderedZones = useMemo(() => sortZonesByDepth(liveIR.zones ?? []), [liveIR.zones]);
 
   // ---- pointer helpers ----
   const toCanvas = useCallback((cx: number, cy: number) => {
@@ -71,19 +147,45 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
     return { x: (cx - rect.left) / view.z + view.x, y: (cy - rect.top) / view.z + view.y };
   }, [view]);
 
-  const startDrag = useCallback((e: React.PointerEvent, node: NodeIR) => {
+  const startDragNode = useCallback((e: React.PointerEvent, node: NodeIR) => {
     if (conn) return;
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const p = toCanvas(e.clientX, e.clientY);
-    setDrag({ id: node.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, moved: false });
+    setDrag({ kind: 'node', id: node.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origW: node.w, origH: node.h, moved: false });
     onSelect(node.id);
   }, [conn, toCanvas, onSelect]);
+
+  const startDragZone = useCallback((e: React.PointerEvent, zone: ZoneIR) => {
+    if (conn) return;
+    e.stopPropagation();
+    (e.target as Element).setPointerCapture?.(e.pointerId);
+    const p = toCanvas(e.clientX, e.clientY);
+    setDrag({ kind: 'zone', id: zone.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origW: zone.w, origH: zone.h, moved: false });
+    onSelect(zone.id);
+  }, [conn, toCanvas, onSelect]);
+
+  const startResize = useCallback((e: React.PointerEvent, kind: 'resize-node' | 'resize-zone', id: string, w: number, h: number) => {
+    e.stopPropagation();
+    (e.target as Element).setPointerCapture?.(e.pointerId);
+    const p = toCanvas(e.clientX, e.clientY);
+    setDrag({ kind, id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origW: w, origH: h, moved: false });
+  }, [toCanvas]);
+
+  const startElbowDrag = useCallback((e: React.PointerEvent, zone: ZoneIR) => {
+    const c = clampCutout(zone.w, zone.h, zone.cutout);
+    if (!c) return;
+    e.stopPropagation();
+    (e.target as Element).setPointerCapture?.(e.pointerId);
+    const p = toCanvas(e.clientX, e.clientY);
+    setDrag({ kind: 'zone-elbow', id: zone.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origW: c.w, origH: c.h, elbowCorner: c.corner, moved: false });
+  }, [toCanvas]);
 
   const onPointerMove = useCallback((e: React.PointerEvent) => {
     if (drag) {
       const p = toCanvas(e.clientX, e.clientY);
-      setDrag({ ...drag, curX: p.x, curY: p.y, moved: true });
+      const moved = drag.moved || Math.hypot(p.x - drag.startX, p.y - drag.startY) > 2;
+      setDrag({ ...drag, curX: p.x, curY: p.y, moved });
     } else if (conn) {
       const p = toCanvas(e.clientX, e.clientY);
       setConn({ ...conn, x: p.x, y: p.y });
@@ -92,26 +194,43 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
 
   const endDrag = useCallback(() => {
     if (drag && drag.moved) {
-      const node = ir.nodes.find(n => n.id === drag.id);
-      if (node) {
-        let x = snap4(node.x + drag.curX - drag.startX), y = snap4(node.y + drag.curY - drag.startY);
-        // overlap guard: if the drop overlaps another node, slide to the nearest free spot
-        const overlaps = (x: number, y: number) => ir.nodes.some(n =>
-          n.id !== node.id && x < n.x + n.w + 8 && x + node.w + 8 > n.x && y < n.y + n.h + 8 && y + node.h + 8 > n.y);
-        if (overlaps(x, y)) {
-          const dx = x - node.x, dy = y - node.y;
-          for (let k = 1; k <= 60; k++) {
-            const tryX = snap4(node.x + dx + k * 16), tryY = y;
-            if (!overlaps(tryX, tryY)) { x = tryX; break; }
-            const tryY2 = snap4(node.y + dy + k * 16);
-            if (!overlaps(x, tryY2)) { y = tryY2; break; }
+      const dx = snap4(drag.curX - drag.startX);
+      const dy = snap4(drag.curY - drag.startY);
+      if (drag.kind === 'node') {
+        const node = ir.nodes.find(n => n.id === drag.id);
+        if (node) {
+          let x = snap4(node.x + dx), y = snap4(node.y + dy);
+          const overlaps = (tx: number, ty: number) => ir.nodes.some(n =>
+            n.id !== node.id && tx < n.x + n.w + 8 && tx + node.w + 8 > n.x && ty < n.y + n.h + 8 && ty + node.h + 8 > n.y);
+          if (overlaps(x, y)) {
+            for (let k = 1; k <= 60; k++) {
+              const tryX = snap4(node.x + dx + k * 16);
+              if (!overlaps(tryX, y)) { x = tryX; break; }
+              const tryY2 = snap4(node.y + dy + k * 16);
+              if (!overlaps(x, tryY2)) { y = tryY2; break; }
+            }
           }
+          onChange([{ op: 'move_node', id: node.id, x, y }]);
         }
-        onChange([{ op: 'move_node', id: node.id, x, y }]);
+      } else if (drag.kind === 'resize-node') {
+        onChange([{ op: 'resize_node', id: drag.id, w: Math.max(MIN_NODE_W, snap4(drag.origW + dx)), h: Math.max(MIN_NODE_H, snap4(drag.origH + dy)) }]);
+      } else if (drag.kind === 'zone' && (dx !== 0 || dy !== 0)) {
+        onChange([{ op: 'move_zone', id: drag.id, dx, dy }]);
+      } else if (drag.kind === 'resize-zone') {
+        onChange([{ op: 'resize_zone', id: drag.id, w: Math.max(MIN_ZONE_W, snap4(drag.origW + dx)), h: Math.max(MIN_ZONE_H, snap4(drag.origH + dy)) }]);
+      } else if (drag.kind === 'zone-elbow' && drag.elbowCorner) {
+        const z = ir.zones.find(item => item.id === drag.id);
+        if (z) {
+          const corner = drag.elbowCorner;
+          const nw = corner === 'top-left' || corner === 'bottom-left' ? drag.origW + dx : drag.origW - dx;
+          const nh = corner === 'top-left' || corner === 'top-right' ? drag.origH + dy : drag.origH - dy;
+          const next = clampCutout(z.w, z.h, { corner, w: nw, h: nh });
+          if (next) onChange([{ op: 'update_zone', id: z.id, cutout: next }]);
+        }
       }
     }
     setDrag(null);
-  }, [drag, ir.nodes, onChange]);
+  }, [drag, ir.nodes, ir.zones, onChange]);
 
   const hitNode = useCallback((x: number, y: number): NodeIR | null => {
     for (let i = ir.nodes.length - 1; i >= 0; i--) {
@@ -121,20 +240,29 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
     return null;
   }, [ir.nodes]);
 
+  const hitZone = useCallback((x: number, y: number): ZoneIR | null => {
+    const innerFirst = [...orderedZones].reverse();
+    for (const z of innerFirst) {
+      if (pointInPolygon(x, y, zonePolygonPoints(z))) return z;
+    }
+    return null;
+  }, [orderedZones]);
+
   const finishConn = useCallback((e: React.PointerEvent) => {
     if (!conn) return;
     const p = toCanvas(e.clientX, e.clientY);
-    const target = hitNode(p.x, p.y);
-    if (target && target.id !== conn.from && !ir.edges.some(ed => ed.source === conn.from && ed.target === target.id)) {
-      onChange([{ op: 'add_edge', id: `e${Date.now().toString(36)}`, source: conn.from, target: target.id }]);
+    const targetId = hitNode(p.x, p.y)?.id ?? hitZone(p.x, p.y)?.id ?? null;
+    if (targetId && targetId !== conn.from && !ir.edges.some(ed => ed.source === conn.from && ed.target === targetId)) {
+      onChange([{ op: 'add_edge', id: `e${Date.now().toString(36)}`, source: conn.from, target: targetId }]);
     }
     setConn(null);
-  }, [conn, ir.edges, hitNode, onChange, toCanvas]);
+  }, [conn, ir.edges, hitNode, hitZone, onChange, toCanvas]);
 
-  const startConn = useCallback((e: React.PointerEvent, nodeId: string) => {
+  const startConn = useCallback((e: React.PointerEvent, endpointId: string) => {
     e.stopPropagation();
-    setConn({ from: nodeId, x: 0, y: 0 });
-  }, []);
+    const p = toCanvas(e.clientX, e.clientY);
+    setConn({ from: endpointId, x: p.x, y: p.y });
+  }, [toCanvas]);
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
     if (conn) finishConn(e);
@@ -146,33 +274,51 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
     const p = toCanvas(e.clientX, e.clientY);
     const n = hitNode(p.x, p.y);
     if (!n) {
-      e.preventDefault(); // keep focus off the new editor until it autoFocuses (trusted click would blur it otherwise)
+      e.preventDefault();
       onSelect(null);
       setEditing({ x: p.x, y: p.y, value: '' });
     }
   }, [hitNode, onSelect, toCanvas]);
 
-  // ---- inline rename editor (double-click on a node, Enter on selection, or external trigger) ----
+  // ---- inline rename editor (nodes, zones, edges) ----
+  const openRenameFor = useCallback((id: string) => {
+    const node = ir.nodes.find(n => n.id === id);
+    if (node) { setRenaming({ kind: 'node', id: node.id, value: node.label, x: node.x, y: node.y }); return; }
+    const zone = ir.zones.find(z => z.id === id);
+    if (zone) { setRenaming({ kind: 'zone', id: zone.id, value: zone.label, x: zone.x + 8, y: zone.y + 4 }); return; }
+    const edge = ir.edges.find(e => e.id === id);
+    if (edge) {
+      const r = routes.get(edge.id);
+      const pos = r?.labelTextPos ?? r?.pts[Math.floor((r.pts.length - 1) / 2)] ?? { x: 200, y: 200 };
+      setRenaming({ kind: 'edge', id: edge.id, value: edge.label ?? '', x: pos.x - 70, y: pos.y - 16 });
+    }
+  }, [ir.nodes, ir.zones, ir.edges, routes]);
+
   useEffect(() => {
     if (!renameTrigger) return;
-    const node = ir.nodes.find(n => n.id === renameTrigger.nodeId);
-    if (node) setRenaming({ id: node.id, value: node.label });
+    openRenameFor(renameTrigger.nodeId);
     onRenameDone?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [renameTrigger?.nonce]);
 
   const commitRename = useCallback(() => {
     if (!renaming) return;
-    const node = ir.nodes.find(n => n.id === renaming.id);
-    const label = renaming.value.trim();
-    if (node && label && label !== node.label) onChange([{ op: 'update_node', id: node.id, label }]);
+    const val = renaming.value.trim();
+    if (renaming.kind === 'node') {
+      const node = ir.nodes.find(n => n.id === renaming.id);
+      if (node && val && val !== node.label) onChange([{ op: 'update_node', id: node.id, label: val }]);
+    } else if (renaming.kind === 'zone') {
+      const zone = ir.zones.find(z => z.id === renaming.id);
+      if (zone && val && val !== zone.label) onChange([{ op: 'update_zone', id: zone.id, label: val }]);
+    } else if (renaming.kind === 'edge') {
+      const edge = ir.edges.find(e => e.id === renaming.id);
+      if (edge && val !== (edge.label ?? '')) onChange([{ op: 'update_edge', id: edge.id, label: val }]);
+    }
     setRenaming(null);
     onRenameDone?.();
-  }, [renaming, ir.nodes, onChange, onRenameDone]);
+  }, [renaming, ir.nodes, ir.zones, ir.edges, onChange, onRenameDone]);
 
   const cancelRename = useCallback(() => { setRenaming(null); onRenameDone?.(); }, [onRenameDone]);
-
-  const renameEditorFor = renaming ? ir.nodes.find(n => n.id === renaming.id) : null;
 
   const lastAddedRef = useRef<string | null>(null);
   const commitEditing = useCallback((mode: 'commit' | 'child' | 'cancel') => {
@@ -182,7 +328,12 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
       const n = ir.nodes.length;
       const nodeId = `n${Date.now().toString(36)}${n}`;
       const parentId = mode === 'child' ? (selection ?? lastAddedRef.current) : lastAddedRef.current;
-      const ops: GraphOp[] = [{ op: 'add_node', id: nodeId, label, x: snap4(editing.x - DEFAULT_W / 2), y: snap4(editing.y - DEFAULT_H / 2) }];
+      const enclosing = hitZone(editing.x, editing.y);
+      const ops: GraphOp[] = [{
+        op: 'add_node', id: nodeId, label,
+        x: snap4(editing.x - DEFAULT_W / 2), y: snap4(editing.y - DEFAULT_H / 2),
+        zone: enclosing?.id ?? null,
+      }];
       if (mode === 'child' && parentId && parentId !== nodeId) {
         ops.push({ op: 'add_edge', id: `e${Date.now().toString(36)}c`, source: parentId, target: nodeId });
       }
@@ -191,81 +342,111 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
       onChange(ops);
     }
     setEditing(null);
-  }, [editing, ir.nodes.length, onChange, selection, onSelect]);
+  }, [editing, ir.nodes.length, onChange, selection, onSelect, hitZone]);
 
   // ---- keyboard: nudge, delete, duplicate, roles ----
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (editing || renaming) return; // inline editors own keys
-      if (e.key === 'Enter' && selection && ir.nodes.some(n => n.id === selection) && (e.target as HTMLElement)?.tagName !== 'INPUT') {
-        const node = ir.nodes.find(n => n.id === selection)!;
+      if (editing || renaming) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Enter' && selection) {
         e.preventDefault();
-        setRenaming({ id: node.id, value: node.label });
+        openRenameFor(selection);
         return;
       }
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (!selection) return;
       const node = ir.nodes.find(n => n.id === selection);
-      if (!node) return;
-      const nudge = (dx: number, dy: number) => onChange([{ op: 'move_node', id: node.id, x: node.x + dx, y: node.y + dy }]);
-      switch (e.key) {
-        case 'ArrowLeft': e.preventDefault(); nudge(-4, 0); break;
-        case 'ArrowRight': e.preventDefault(); nudge(4, 0); break;
-        case 'ArrowUp': e.preventDefault(); nudge(0, -4); break;
-        case 'ArrowDown': e.preventDefault(); nudge(0, 4); break;
-        case 'Delete':
-        case 'Backspace': e.preventDefault(); onChange([{ op: 'remove_node', id: node.id }]); break;
-        case 'd': if (e.metaKey || e.ctrlKey) {
-          e.preventDefault();
-          const id = `n${Date.now().toString(36)}d`;
-          onChange([
-            { op: 'add_node', id, label: `${node.label} copy`, role: node.role, x: node.x + 40, y: node.y + 40, sublabel: node.sublabel, tag: node.tag },
-          ]);
-        } break;
-        case '1': case '2': case '3': case '4': case '5': case '6': case '7': {
-          const roles: NodeRole[] = ['focal', 'backend', 'store', 'external', 'input', 'optional', 'security'];
-          onChange([{ op: 'update_node', id: node.id, role: roles[Number(e.key) - 1] }]);
-          break;
+      if (node) {
+        const nudge = (dx: number, dy: number) => onChange([{ op: 'move_node', id: node.id, x: node.x + dx, y: node.y + dy }]);
+        switch (e.key) {
+          case 'ArrowLeft': e.preventDefault(); nudge(-4, 0); break;
+          case 'ArrowRight': e.preventDefault(); nudge(4, 0); break;
+          case 'ArrowUp': e.preventDefault(); nudge(0, -4); break;
+          case 'ArrowDown': e.preventDefault(); nudge(0, 4); break;
+          case 'Delete':
+          case 'Backspace': e.preventDefault(); onChange([{ op: 'remove_node', id: node.id }]); onSelect(null); break;
+          case 'd': if (e.metaKey || e.ctrlKey) {
+            e.preventDefault();
+            const id = `n${Date.now().toString(36)}d`;
+            onChange([{
+              op: 'add_node', id, label: `${node.label} copy`, role: node.role, status: node.status,
+              icon: node.icon, align: node.align, w: node.w, h: node.h,
+              x: node.x + 40, y: node.y + 40, sublabel: node.sublabel, tag: node.tag, zone: node.zone,
+            }]);
+          } break;
+          case '1': case '2': case '3': case '4': case '5': case '6': case '7': {
+            const roles: NodeRole[] = ['focal', 'backend', 'store', 'external', 'input', 'optional', 'security'];
+            onChange([{ op: 'update_node', id: node.id, role: roles[Number(e.key) - 1] }]);
+            break;
+          }
         }
+        return;
+      }
+      const zone = ir.zones.find(z => z.id === selection);
+      if (zone) {
+        switch (e.key) {
+          case 'ArrowLeft': e.preventDefault(); onChange([{ op: 'move_zone', id: zone.id, dx: -4, dy: 0 }]); break;
+          case 'ArrowRight': e.preventDefault(); onChange([{ op: 'move_zone', id: zone.id, dx: 4, dy: 0 }]); break;
+          case 'ArrowUp': e.preventDefault(); onChange([{ op: 'move_zone', id: zone.id, dx: 0, dy: -4 }]); break;
+          case 'ArrowDown': e.preventDefault(); onChange([{ op: 'move_zone', id: zone.id, dx: 0, dy: 4 }]); break;
+          case 'Delete':
+          case 'Backspace': e.preventDefault(); onChange([{ op: 'remove_zone', id: zone.id }]); onSelect(null); break;
+        }
+        return;
+      }
+      const edge = ir.edges.find(ed => ed.id === selection);
+      if (edge && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        onChange([{ op: 'remove_edge', id: edge.id }]);
+        onSelect(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selection, ir.nodes, onChange, editing, renaming]);
+  }, [selection, ir.nodes, ir.zones, ir.edges, onChange, onSelect, editing, renaming, openRenameFor]);
 
-  // ---- wheel zoom / pan ----
-  const onWheel = useCallback((e: React.WheelEvent) => {
-    e.preventDefault();
-    if (e.ctrlKey || e.metaKey) {
-      const rect = svgRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-      const nz = Math.min(2.5, Math.max(0.35, view.z * (e.deltaY < 0 ? 1.1 : 0.9)));
-      // keep point under cursor stable
-      const wx = mx / view.z + view.x, wy = my / view.z + view.y;
-      setView({ z: nz, x: wx - mx / nz, y: wy - my / nz });
-    } else {
-      setView(v => ({ ...v, x: v.x + e.deltaX / v.z, y: v.y + e.deltaY / v.z }));
-    }
+  // ---- wheel zoom / pan (native listener: React wheel is passive, preventDefault would warn) ----
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = svg.getBoundingClientRect();
+        const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+        const nz = Math.min(2.5, Math.max(0.25, view.z * (e.deltaY < 0 ? 1.1 : 0.9)));
+        const wx = mx / view.z + view.x, wy = my / view.z + view.y;
+        setView({ z: nz, x: wx - mx / nz, y: wy - my / nz });
+      } else {
+        setView(v => ({ ...v, x: v.x + e.deltaX / v.z, y: v.y + e.deltaY / v.z }));
+      }
+    };
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
   }, [view]);
 
   const fitView = useCallback(() => {
-    const xs = ir.nodes.flatMap(n => [n.x, n.x + n.w]);
-    const ys = ir.nodes.flatMap(n => [n.y, n.y + n.h]);
+    const xs = ir.nodes.flatMap(n => [n.x, n.x + n.w]).concat(ir.zones.flatMap(z => [z.x, z.x + z.w]));
+    const ys = ir.nodes.flatMap(n => [n.y, n.y + n.h]).concat(ir.zones.flatMap(z => [z.y, z.y + z.h]));
     if (!xs.length) { setView({ x: 0, y: 0, z: 1 }); return; }
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const bw = Math.max(...xs) - Math.min(...xs) + 160, bh = Math.max(...ys) - Math.min(...ys) + 160;
+    const bw = Math.max(...xs) - Math.min(...xs) + 120, bh = Math.max(...ys) - Math.min(...ys) + 120;
     const z = Math.min(1, Math.min(rect.width / bw, rect.height / bh));
-    const minX = Math.min(...xs) - 80, minY = Math.min(...ys) - 80;
+    const minX = Math.min(...xs) - 60, minY = Math.min(...ys) - 60;
     setView({ x: minX, y: minY, z });
-  }, [ir.nodes]);
+  }, [ir.nodes, ir.zones]);
 
-  useEffect(() => { (window as unknown as { __fitView?: () => void }).__fitView = fitView; }, [fitView]);
+  useEffect(() => {
+    (window as unknown as { __fitView?: () => void }).__fitView = fitView;
+    const onFit = () => fitView();
+    window.addEventListener('app-fit', onFit);
+    return () => window.removeEventListener('app-fit', onFit);
+  }, [fitView]);
 
   const editingScreen = editing ? { left: (editing.x - view.x) * view.z, top: (editing.y - view.y) * view.z } : null;
-  const renameScreen = renameEditorFor ? { left: (renameEditorFor.x - view.x) * view.z, top: (renameEditorFor.y - view.y) * view.z } : null;
+  const renameScreen = renaming ? { left: (renaming.x - view.x) * view.z, top: (renaming.y - view.y) * view.z } : null;
 
   return (
     <div style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
@@ -276,85 +457,234 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
         onPointerDown={onCanvasDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onWheel={onWheel}
       >
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.muted} /></marker>
+          <marker id="arrow-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.muted} /></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.accent} /></marker>
+          <marker id="arrow-accent-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.accent} /></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.link} /></marker>
+          <marker id="arrow-link-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.link} /></marker>
+        </defs>
         <rect width="100%" height="100%" fill={skin.paper} data-testid="paper" />
         <g transform={`translate(${-view.x * view.z},${-view.y * view.z}) scale(${view.z})`}>
-          {/* zones */}
-          {ir.zones.map(z => (
-            <g key={z.id}>
-              <rect x={z.x} y={z.y} width={z.w} height={z.h} rx={8} fill={skin.zoneFill} stroke={skin.zoneStroke} strokeWidth={0.8} />
-              <rect x={z.x + 12} y={z.y + 4} width={Math.max(40, z.label.length * 6 + 16)} height={12} rx={2} fill={skin.paper} />
-              <text x={z.x + 12 + Math.max(40, z.label.length * 6 + 16) / 2} y={z.y + 13} fill={skin.zoneStroke} fontSize={7} fontFamily={skin.fonts.mono} textAnchor="middle" letterSpacing="0.14em">{z.label.toUpperCase()}</text>
-            </g>
-          ))}
-          {/* arrows */}
-          {[...ir.edges.values()].map(e => {
-            const r = routes.get(e.id);
-            if (!r || !r.d) return null;
-            const transitDashed = r.dashedTransit && e.style !== 'dashed';
-            const stroke = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-            const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+          {/* nested zones (outer → inner; supports rect, L-shape cutout, and arbitrary orthogonal polygon) */}
+          {orderedZones.map(z => {
+            const depth = zoneDepth(liveIR.zones, z.id);
+            const zt = zoneTreatment(skin, z.style, depth, dark);
+            const selected = z.id === selection;
+            const isPoly = Boolean(z.cutout || (z.points && z.points.length >= 4));
+            const hdr = zoneHeaderRect(z);
+            const elbow = zoneElbowPoint(z);
+            const isRich = Boolean(z.icon || z.meta || z.parent || isPoly || orderedZones.some(o => o.parent === z.id));
+            const iconW = z.icon ? 18 : 0;
+            const rightAligned = z.align === 'right';
+            const titleX = rightAligned ? hdr.x + hdr.w - 12 : hdr.x + 12 + iconW;
             return (
-              <path key={e.id} data-testid={`edge-${e.id}`} d={pathWithHops(r)} fill="none" stroke={stroke}
-                strokeWidth={e.style === 'accent' ? 1.2 : 1}
-                strokeDasharray={e.style === 'dashed' || transitDashed ? '4,3' : undefined}
-                markerEnd={`url(#${marker})`} />
-            );
-          })}
-          {/* nodes */}
-          {ir.nodes.map(n => {
-            const t = treat(n.role);
-            const selected = n.id === selection;
-            // grow the drawn box if the label exceeds the stored width (visual fit, keeps pinned origin)
-            const fullBudget = textWidthBudget(n.label, 12) + 24;
-            const wrap = fullBudget > 380; // long labels wrap to two lines instead of a too-wide box
-            const needW = Math.max(n.w, wrap ? Math.min(380, Math.ceil(fullBudget / 2) + 24) : fullBudget);
-            const w = Math.min(480, needW);
-            const cx = n.x + w / 2;
-            const nameY = n.tag ? n.y + 38 : n.y + n.h / 2 + (n.sublabel ? -4 : 4);
-            return (
-              <g key={n.id} data-testid={`node-${n.id}`} onPointerDown={e => startDrag(e, n)}>
-                <rect x={n.x} y={n.y} width={w} height={n.h} rx={6} fill={skin.paper} />
-                <rect x={n.x} y={n.y} width={w} height={n.h} rx={6} fill={t.fill} stroke={selected ? skin.accent : t.stroke} strokeWidth={selected ? 1.4 : 1} strokeDasharray={t.dashed ? '4,3' : undefined} />
-                {n.tag && <>
-                  <rect x={cx - Math.max(28, n.tag.length * 6 + 12) / 2} y={n.y + 8} width={Math.max(28, n.tag.length * 6 + 12)} height={12} rx={2} fill="transparent" stroke={t.stroke} strokeWidth={0.8} />
-                  <text x={cx} y={n.y + 17} fill={t.stroke} fontSize={7} fontFamily={skin.fonts.mono} textAnchor="middle" letterSpacing="0.08em">{n.tag.toUpperCase()}</text>
-                </>}
-                {wrap ? (
-                  <text x={cx} y={nameY - 6} fill={skin.ink} fontSize={12} fontWeight={600} fontFamily={skin.fonts.sans} textAnchor="middle">
-                    {n.label.slice(0, Math.ceil(n.label.length / 2))}
-                    <tspan x={cx} dy={14}>{n.label.slice(Math.ceil(n.label.length / 2))}</tspan>
-                  </text>
+              <g key={z.id} data-testid={`zone-${z.id}`}>
+                {isPoly ? (
+                  <path
+                    d={roundedPolygonPath(zonePolygonPoints(z), 8)}
+                    fill={zt.fill}
+                    stroke={selected ? skin.accent : zt.stroke}
+                    strokeWidth={selected ? 1.5 : (zt.strokeWidth ?? 0.9)}
+                    strokeDasharray={zt.dashed ? '5,3' : undefined}
+                    style={{ pointerEvents: 'none' }}
+                  />
                 ) : (
-                  <text x={cx} y={nameY} fill={skin.ink} fontSize={12} fontWeight={600} fontFamily={skin.fonts.sans} textAnchor="middle">{n.label}</text>
+                  <rect
+                    x={z.x} y={z.y} width={z.w} height={z.h} rx={8}
+                    fill={zt.fill}
+                    stroke={selected ? skin.accent : zt.stroke}
+                    strokeWidth={selected ? 1.5 : (zt.strokeWidth ?? 0.9)}
+                    strokeDasharray={zt.dashed ? '5,3' : undefined}
+                    style={{ pointerEvents: 'none' }}
+                  />
                 )}
-                {n.sublabel && <text x={cx} y={nameY + 16} fill={skin.muted} fontSize={9} fontFamily={skin.fonts.mono} textAnchor="middle">{n.sublabel}</text>}
-                {n.pinned && <text x={n.x + w - 10} y={n.y + 14} fill={skin.soft} fontSize={8} fontFamily={skin.fonts.mono}>◉</text>}
-                <rect data-testid={`rename-hit-${n.id}`} x={n.x} y={n.y} width={w} height={n.h} fill="transparent" onDoubleClick={e => { e.stopPropagation(); setRenaming({ id: n.id, value: n.label }); }} />
-                {/* edge handle (right side) for quick-connect */}
-                <circle cx={n.x + w} cy={n.y + n.h / 2} r={6} fill="transparent" stroke={skin.soft} strokeWidth={1}
-                  style={{ cursor: 'crosshair' }} data-testid={`handle-${n.id}`}
-                  onPointerDown={e => startConn(e, n.id)} />
+                {/* Draggable header strip positioned inside the real top wing */}
+                <rect
+                  x={hdr.x} y={hdr.y} width={hdr.w} height={hdr.h} rx={8}
+                  fill="transparent"
+                  style={{ cursor: 'grab' }}
+                  onPointerDown={e => startDragZone(e, z)}
+                  onDoubleClick={e => { e.stopPropagation(); openRenameFor(z.id); }}
+                />
+                {isRich ? (
+                  <>
+                    <SvgIcon name={z.icon} x={rightAligned ? hdr.x + hdr.w - 28 : hdr.x + 10} y={hdr.y + 8} size={14} color={skin.ink} />
+                    <text x={titleX} y={hdr.y + 19} fill={skin.ink} fontSize={11} fontWeight={600} fontFamily={skin.fonts.sans}
+                      textAnchor={rightAligned ? 'end' : 'start'} style={{ pointerEvents: 'none' }}>{z.label}</text>
+                    {z.meta && (
+                      <text x={hdr.x + hdr.w - 12} y={hdr.y + 18} fill={skin.soft} fontSize={8} fontFamily={skin.fonts.mono}
+                        textAnchor="end" style={{ pointerEvents: 'none' }}>{z.meta}</text>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <rect x={hdr.x + 12} y={hdr.y + 4} width={Math.max(40, z.label.length * 6 + 16)} height={12} rx={2} fill={skin.paper} style={{ pointerEvents: 'none' }} />
+                    <text x={hdr.x + 12 + Math.max(40, z.label.length * 6 + 16) / 2} y={hdr.y + 13} fill={skin.soft} fontSize={7} fontFamily={skin.fonts.mono}
+                      textAnchor="middle" letterSpacing="0.14em" style={{ pointerEvents: 'none' }}>{z.label.toUpperCase()}</text>
+                  </>
+                )}
+                {/* Zone quick-connect, resize, and L-shape inner-elbow handles when selected */}
+                {selected && (
+                  <>
+                    <circle cx={z.x + z.w} cy={z.y + z.h / 2} r={5} fill={skin.paper} stroke={skin.accent} strokeWidth={1.2}
+                      style={{ cursor: 'crosshair' }} data-testid={`handle-${z.id}`}
+                      onPointerDown={e => startConn(e, z.id)} />
+                    <rect x={z.x + z.w - 7} y={z.y + z.h - 7} width={10} height={10} rx={2} fill={skin.accent}
+                      style={{ cursor: 'nwse-resize' }} data-testid={`resize-${z.id}`}
+                      onPointerDown={e => startResize(e, 'resize-zone', z.id, z.w, z.h)} />
+                    {elbow && (
+                      <rect
+                        x={elbow.x - 5} y={elbow.y - 5} width={10} height={10} rx={2}
+                        transform={`rotate(45 ${elbow.x} ${elbow.y})`}
+                        fill={skin.link} stroke={skin.paper} strokeWidth={1.2}
+                        style={{ cursor: 'move' }} data-testid={`elbow-${z.id}`}
+                        onPointerDown={e => startElbowDrag(e, z)}
+                      />
+                    )}
+                  </>
+                )}
+                {highlight?.id === z.id && (
+                  <path key={highlight.nonce} d={roundedPolygonPath(zonePolygonPoints(z), 8)} fill="none" stroke={skin.accent} strokeWidth={2.5}
+                    style={{ pointerEvents: 'none' }} data-testid={`highlight-${z.id}`}>
+                    <animate attributeName="stroke-opacity" values="1;0.15;1" dur="0.5s" repeatCount="3" />
+                  </path>
+                )}
               </g>
             );
           })}
+
+          {/* arrows */}
+          {liveIR.edges.map((e: EdgeIR) => {
+            const r = routes.get(e.id);
+            if (!r || !r.d) return null;
+            const d = pathWithHops(r);
+            const selected = e.id === selection;
+            const transitDashed = r.dashedTransit && e.style !== 'dashed';
+            const stroke = selected ? skin.accent : e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+            const marker = selected ? 'arrow-accent' : e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+            return (
+              <g key={e.id}>
+                <path d={d} fill="none" stroke="transparent" strokeWidth={12} style={{ cursor: 'pointer' }}
+                  onPointerDown={ev => { ev.stopPropagation(); onSelect(e.id); }}
+                  onDoubleClick={ev => { ev.stopPropagation(); openRenameFor(e.id); }} />
+                <path data-testid={`edge-${e.id}`} d={d} fill="none" stroke={stroke}
+                  strokeWidth={selected ? 1.8 : e.style === 'accent' ? 1.2 : 1}
+                  strokeDasharray={e.style === 'dashed' || transitDashed ? '4,3' : undefined}
+                  markerStart={e.bidirectional ? `url(#${marker}-start)` : undefined}
+                  markerEnd={`url(#${marker})`}
+                  style={{ pointerEvents: 'none' }} />
+                {highlight?.id === e.id && (
+                  <path key={highlight.nonce} d={d} fill="none" stroke={skin.accent} strokeWidth={3} style={{ pointerEvents: 'none' }} data-testid={`highlight-${e.id}`}>
+                    <animate attributeName="stroke-opacity" values="1;0.15;1" dur="0.5s" repeatCount="3" />
+                  </path>
+                )}
+              </g>
+            );
+          })}
+
+          {/* nodes */}
+          {liveIR.nodes.map(n => {
+            const t = statusTreatment(skin, n.role, n.status, dark);
+            const selected = n.id === selection;
+            const subLines = n.sublabel ? n.sublabel.split('\n').map(l => l.trim()).filter(Boolean) : [];
+            const fullBudget = textWidthBudget(n.label, 12) + (n.icon ? 40 : 24);
+            const wrap = fullBudget > 380;
+            const needW = Math.max(n.w, wrap ? Math.min(380, Math.ceil(fullBudget / 2) + 24) : fullBudget);
+            const w = Math.min(520, needW);
+            const leftAlign = n.align === 'left' || subLines.length >= 3;
+            const cx = n.x + w / 2;
+            const totalBlockH = 14 + subLines.length * 13;
+            const centerStartY = n.tag ? n.y + 36 : Math.max(n.y + 22, n.y + (n.h - totalBlockH) / 2 + 12);
+            const leftTopY = n.tag ? n.y + 34 : n.y + 24;
+
+            return (
+              <g key={n.id} data-testid={`node-${n.id}`} onPointerDown={e => startDragNode(e, n)}>
+                <rect x={n.x} y={n.y} width={w} height={n.h} rx={6} fill={skin.paper} />
+                <rect x={n.x} y={n.y} width={w} height={n.h} rx={6} fill={t.fill}
+                  stroke={selected ? skin.accent : t.stroke}
+                  strokeWidth={selected ? 1.5 : (t.strokeWidth ?? 1)}
+                  strokeDasharray={t.dashed ? '4,3' : undefined} />
+                {n.tag && (() => {
+                  const tw = Math.max(28, n.tag.length * 6 + 12);
+                  const tx = leftAlign ? n.x + 12 : cx - tw / 2;
+                  return (
+                    <>
+                      <rect x={tx} y={n.y + 8} width={tw} height={12} rx={2} fill="transparent" stroke={t.stroke} strokeWidth={0.8} />
+                      <text x={tx + tw / 2} y={n.y + 17} fill={t.stroke} fontSize={7} fontFamily={skin.fonts.mono} textAnchor="middle" letterSpacing="0.08em">{n.tag.toUpperCase()}</text>
+                    </>
+                  );
+                })()}
+                {leftAlign ? (
+                  <>
+                    <SvgIcon name={n.icon} x={n.x + 12} y={leftTopY - 12} size={16} color={t.stroke} />
+                    <text x={n.x + 12 + (n.icon ? 22 : 0)} y={leftTopY} fill={skin.ink} fontSize={12} fontWeight={600} fontFamily={skin.fonts.sans} textAnchor="start">{n.label}</text>
+                    {subLines.map((line, idx) => (
+                      <text key={idx} x={n.x + 12 + (n.icon ? 4 : 0)} y={leftTopY + 18 + idx * 14} fill={skin.muted} fontSize={9} fontFamily={skin.fonts.mono} textAnchor="start">{line}</text>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    <SvgIcon name={n.icon} x={n.x + 10} y={centerStartY - 12} size={14} color={t.stroke} />
+                    {wrap ? (
+                      <text x={n.icon ? cx + 6 : cx} y={centerStartY - 6} fill={skin.ink} fontSize={12} fontWeight={600} fontFamily={skin.fonts.sans} textAnchor="middle">
+                        {n.label.slice(0, Math.ceil(n.label.length / 2))}
+                        <tspan x={n.icon ? cx + 6 : cx} dy={14}>{n.label.slice(Math.ceil(n.label.length / 2))}</tspan>
+                      </text>
+                    ) : (
+                      <text x={n.icon ? cx + 6 : cx} y={centerStartY} fill={skin.ink} fontSize={12} fontWeight={600} fontFamily={skin.fonts.sans} textAnchor="middle">{n.label}</text>
+                    )}
+                    {subLines.map((line, idx) => (
+                      <text key={idx} x={cx} y={centerStartY + 14 + idx * 13} fill={skin.muted} fontSize={9} fontFamily={skin.fonts.mono} textAnchor="middle">{line}</text>
+                    ))}
+                  </>
+                )}
+                {n.pinned && <text x={n.x + w - 10} y={n.y + 14} fill={skin.soft} fontSize={8} fontFamily={skin.fonts.mono}>◉</text>}
+                <rect data-testid={`rename-hit-${n.id}`} x={n.x} y={n.y} width={w} height={n.h} fill="transparent"
+                  onDoubleClick={e => { e.stopPropagation(); openRenameFor(n.id); }} />
+                {/* quick-connect handle */}
+                <circle cx={n.x + w} cy={n.y + n.h / 2} r={6} fill="transparent" stroke={skin.soft} strokeWidth={1}
+                  style={{ cursor: 'crosshair' }} data-testid={`handle-${n.id}`}
+                  onPointerDown={e => startConn(e, n.id)} />
+                {/* resize handle when selected */}
+                {selected && (
+                  <rect x={n.x + w - 6} y={n.y + n.h - 6} width={9} height={9} rx={2} fill={skin.accent}
+                    style={{ cursor: 'nwse-resize' }} data-testid={`resize-${n.id}`}
+                    onPointerDown={e => startResize(e, 'resize-node', n.id, n.w, n.h)} />
+                )}
+                {highlight?.id === n.id && (
+                  <rect key={highlight.nonce} x={n.x} y={n.y} width={w} height={n.h} rx={8} fill="none" stroke={skin.accent} strokeWidth={2.5}
+                    style={{ pointerEvents: 'none' }} data-testid={`highlight-${n.id}`}>
+                    <animate attributeName="stroke-opacity" values="1;0.15;1" dur="0.5s" repeatCount="3" />
+                  </rect>
+                )}
+              </g>
+            );
+          })}
+
           {/* arrow labels */}
-          {ir.edges.map(e => {
+          {liveIR.edges.map(e => {
             const r = routes.get(e.id);
             if (!r || !r.labelMask || !r.labelTextPos || !e.label) return null;
             return (
-              <g key={`l-${e.id}`}>
+              <g key={`l-${e.id}`} style={{ cursor: 'pointer' }}
+                onPointerDown={ev => { ev.stopPropagation(); onSelect(e.id); }}
+                onDoubleClick={ev => { ev.stopPropagation(); openRenameFor(e.id); }}>
                 <rect x={r.labelMask.x} y={r.labelMask.y} width={r.labelMask.w} height={r.labelMask.h} rx={2} fill={skin.paper} />
                 <text x={r.labelTextPos.x} y={r.labelTextPos.y} fill={skin.soft} fontSize={8} fontFamily={skin.fonts.mono} textAnchor="middle" letterSpacing="0.06em">{e.label.toUpperCase()}</text>
               </g>
             );
           })}
+
           {/* connection ghost */}
           {conn && (() => {
-            const from = ir.nodes.find(n => n.id === conn.from);
+            const fromNode = ir.nodes.find(n => n.id === conn.from);
+            const fromZone = !fromNode ? ir.zones.find(z => z.id === conn.from) : undefined;
+            const from = fromNode ?? fromZone;
             if (!from) return null;
-            const ap = attach.get(`${'__conn'}|${conn.from}`) ?? { x: from.x + from.w, y: from.y + from.h / 2, side: 'right' as const };
+            const ap = attach.get(`__conn|${conn.from}`) ?? { x: from.x + from.w, y: from.y + from.h / 2, side: 'right' as const };
             const sx = ap.x, sy = ap.y;
             const midX = (sx + conn.x) / 2;
             const d = `M ${sx} ${sy} L ${midX} ${sy} L ${midX} ${conn.y} L ${conn.x} ${conn.y}`;
@@ -362,18 +692,32 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
           })()}
         </g>
       </svg>
+
       {/* empty-canvas starters */}
-      {ir.nodes.length === 0 && !editing && (
+      {ir.nodes.length === 0 && ir.zones.length === 0 && !editing && (
         <div data-testid="starters" style={{ position: 'absolute', left: '50%', top: '40%', transform: 'translate(-50%,-50%)', textAlign: 'center' }}>
           <div style={{ fontFamily: skin.fonts.serif, fontSize: 20, color: skin.ink, marginBottom: 8 }}>Type to sketch your first node</div>
-          <div style={{ fontFamily: skin.fonts.mono, fontSize: 10, color: skin.soft, marginBottom: 16 }}>or paste a bullet list · double-click empty paper</div>
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+          <div style={{ fontFamily: skin.fonts.mono, fontSize: 10, color: skin.soft, marginBottom: 16 }}>or paste a bullet list · double-click empty paper · open an HTML ADR</div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
             {STARTERS.map(st => (
               <button key={st.name} data-testid={`starter-${st.name.replace(/\W+/g, '-').toLowerCase()}`}
                 onClick={() => onChange([
-                  ...st.ir.nodes.map(n => ({ op: 'add_node' as const, id: n.id, label: n.label, sublabel: n.sublabel, tag: n.tag, role: n.role, x: n.x, y: n.y, zone: n.zone })),
-                  ...st.ir.edges.map(e => ({ op: 'add_edge' as const, id: e.id, source: e.source, target: e.target, label: e.label, style: e.style })),
-                  { op: 'update_meta', title: st.ir.meta.title },
+                  ...st.ir.zones.map(z => ({
+                    op: 'add_zone' as const, id: z.id, label: z.label, meta: z.meta, parent: z.parent,
+                    icon: z.icon, style: z.style, align: z.align, cutout: z.cutout, points: z.points,
+                    x: z.x, y: z.y, w: z.w, h: z.h,
+                  })),
+                  ...st.ir.nodes.map(n => ({
+                    op: 'add_node' as const, id: n.id, label: n.label, sublabel: n.sublabel, tag: n.tag,
+                    role: n.role, status: n.status, icon: n.icon, align: n.align,
+                    x: n.x, y: n.y, w: n.w, h: n.h, zone: n.zone,
+                  })),
+                  ...st.ir.edges.map(e => ({
+                    op: 'add_edge' as const, id: e.id, source: e.source, target: e.target,
+                    label: e.label, style: e.style, bidirectional: e.bidirectional,
+                    sourceDir: e.sourceDir, targetDir: e.targetDir,
+                  })),
+                  { op: 'update_meta', title: st.ir.meta.title, subtitle: st.ir.meta.subtitle, detail: st.ir.meta.detail, legend: st.ir.meta.legend },
                 ])}
                 style={{ fontFamily: skin.fonts.mono, fontSize: 10, letterSpacing: '0.08em', color: skin.muted, background: 'transparent', border: `1px solid ${skin.rule}`, borderRadius: 4, padding: '6px 10px', cursor: 'pointer' }}>
                 {st.name.toUpperCase()}
@@ -383,7 +727,7 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
         </div>
       )}
 
-      {/* inline rename editor overlay (on an existing node) */}
+      {/* inline rename editor overlay (node / zone / edge) */}
       {renameScreen && (
         <input
           data-testid="rename-editor"
@@ -391,11 +735,11 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
           onFocus={e => e.target.select()}
           style={{
             position: 'absolute', left: renameScreen.left, top: renameScreen.top,
-            width: 160, fontSize: 12, fontFamily: skin.fonts.sans,
-            background: '#ffffff', border: `1px solid ${skin.accent}`, borderRadius: 6, padding: '6px 8px', outline: 'none',
+            width: 180, fontSize: 12, fontFamily: skin.fonts.sans,
+            background: '#ffffff', color: '#2d3142', border: `1px solid ${skin.accent}`, borderRadius: 6, padding: '6px 8px', outline: 'none',
           }}
           value={renaming?.value ?? ''}
-          placeholder="Rename node… ⏎ save ⎋ cancel"
+          placeholder="Rename… ⏎ save ⎋ cancel"
           onChange={e => setRenaming(renaming ? { ...renaming, value: e.target.value } : null)}
           onKeyDown={e => {
             if (e.key === 'Enter') commitRename();
@@ -405,15 +749,16 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
           onBlur={() => commitRename()}
         />
       )}
-      {/* inline node editor overlay */}
+
+      {/* inline node quick-add overlay */}
       {editingScreen && (
         <input
           data-testid="inline-editor"
           autoFocus
           style={{
             position: 'absolute', left: editingScreen.left, top: editingScreen.top,
-            width: 160, fontSize: 12, fontFamily: skin.fonts.sans,
-            background: '#ffffff', border: `1px solid ${skin.accent}`, borderRadius: 6, padding: '6px 8px', outline: 'none',
+            width: 180, fontSize: 12, fontFamily: skin.fonts.sans,
+            background: '#ffffff', color: '#2d3142', border: `1px solid ${skin.accent}`, borderRadius: 6, padding: '6px 8px', outline: 'none',
           }}
           value={editing?.value ?? ''}
           placeholder="Node name… ⏎ branch ⇥ child"
@@ -427,11 +772,6 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
           onBlur={() => commitEditing('cancel')}
         />
       )}
-      <defs>
-        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.muted} /></marker>
-        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.accent} /></marker>
-        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.link} /></marker>
-      </defs>
     </div>
   );
 }

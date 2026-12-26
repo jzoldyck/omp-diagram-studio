@@ -3,6 +3,10 @@ import { chromium, type Page } from 'playwright';
 import { strict as assert } from 'node:assert';
 
 const BASE = 'http://127.0.0.1:4177';
+// own scratch file so breaks start empty regardless of the default live canvas
+const SCRATCH = '/tmp/omp-break5.json';
+import { rmSync } from 'node:fs';
+rmSync(SCRATCH, { force: true });
 
 async function newPage(browser: Awaited<ReturnType<typeof chromium['launch']>>, viewport?: { width: number; height: number }): Promise<Page> {
   const page = await browser.newPage({ viewport: viewport ?? { width: 1440, height: 900 } });
@@ -19,9 +23,8 @@ async function main(): Promise<void> {
   // First-time user with zero instructions: lands on empty canvas, types, drags, connects, exports.
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.waitForSelector('[data-testid="canvas-svg"]');
     await page.screenshot({ path: 'screenshots/e1-first-visit.png' });
     // type immediately (no instructions)
@@ -47,9 +50,8 @@ async function main(): Promise<void> {
   // Re-tidy keeps pins: drag one node, tidy must move only unpinned
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.getByTestId('starter-auth-architecture').click();
     await page.waitForTimeout(300);
     const gw = await page.getByTestId('node-gw').boundingBox();
@@ -71,9 +73,8 @@ async function main(): Promise<void> {
   // Edge label collision auto-fix: two nodes close with labels → masks never overlap nodes
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.getByTestId('starter-auth-architecture').click();
     await page.waitForTimeout(300);
     // drag auth into a tight corridor — geometry pill must stay clean or flag; app must not crash

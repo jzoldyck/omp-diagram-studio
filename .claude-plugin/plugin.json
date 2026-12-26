@@ -1,7 +1,7 @@
 {
   "name": "omp-diagram-studio",
-  "description": "Local-first editorial diagram studio with orthogonal routing, pin-preserving layout, direct UI node rename, live SSE sync, and structured graph-patch co-editing for oh-my-pi (omp).",
-  "version": "1.0.1",
+  "description": "Local-first editorial & enterprise nested diagram studio with diagram-design compatibility, HTML ADR round-trip editing, orthogonal routing, pin-preserving layout, live SSE sync, and oh-my-pi (omp) AI co-editing.",
+  "version": "1.3.0",
   "author": {
     "name": "jzoldyck",
     "url": "https://github.com/jzoldyck"

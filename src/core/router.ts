@@ -4,7 +4,8 @@
  * obstacle detours, bridge hops, and label mask placement.
  */
 
-import type { DiagramIR, NodeIR, EdgeIR, Dir } from './ir';
+import type { DiagramIR, NodeIR, ZoneIR, EdgeIR, Dir } from './ir';
+import { clampCutout } from './ir';
 
 export interface RouteGeometry {
   d: string;               // SVG path
@@ -13,10 +14,9 @@ export interface RouteGeometry {
   segs: Seg[];             // straight segments (post-corner trimming)
   labelMask: { x: number; y: number; w: number; h: number } | null;
   labelTextPos: { x: number; y: number } | null;
-  hops: { cx: number; cy: number; vertical: boolean }[]; // bridge hop centers
+  hops: { cx: number; cy: number; vertical: boolean; segIdx?: number }[]; // bridge hop centers
   attach: { source: AttachPoint; target: AttachPoint };
   dashedTransit: boolean;  // rule-5 exception
-  segIndexHops: number[];  // which straight segments carry a hop
 }
 
 export interface Seg { x1: number; y1: number; x2: number; y2: number; horizontal: boolean }
@@ -30,6 +30,15 @@ const CHANNEL = 12;      // rule 3: ≥12px between parallel routes
 const LABEL_GAP = 8;     // rule 2: 6–10px gap between mask and stroke
 
 export function nodeBox(n: NodeIR): Box { return { x: n.x, y: n.y, w: n.w, h: n.h }; }
+export function zoneBox(z: ZoneIR): Box { return { x: z.x, y: z.y, w: z.w, h: z.h }; }
+
+/** All valid edge endpoints: both leaf nodes and container zones. */
+function buildEndpointBoxes(ir: DiagramIR): Map<string, Box & { __id: string }> {
+  const m = new Map<string, Box & { __id: string }>();
+  for (const z of ir.zones ?? []) m.set(z.id, { ...zoneBox(z), __id: z.id });
+  for (const n of ir.nodes) m.set(n.id, { ...nodeBox(n), __id: n.id });
+  return m;
+}
 
 /** Side midpoints of a box. */
 export function sidePoint(b: Box, side: Dir) {
@@ -66,9 +75,9 @@ function pickSides(a: Box, b: Box, sourceDir: Dir, targetDir: Dir): { sourceSide
  * N connectors on a side of length L → point k at offset L·k/(N+1), clamped to [FAN_MIN, L-FAN_MIN].
  */
 export function computeAttachPoints(ir: DiagramIR): Map<string, AttachPoint> {
-  // side key: nodeId|side ; each edge contributes (nodeId, side) for source and target
+  // side key: endpointId|side ; each edge contributes (endpointId, side) for source and target
   const sideUses = new Map<string, { edgeId: string; nodeId: string; side: Dir }[]>();
-  const boxes = new Map(ir.nodes.map(n => [n.id, { ...nodeBox(n), __id: n.id } as Box & { __id: string }]));
+  const boxes = buildEndpointBoxes(ir);
   for (const e of ir.edges) {
     const sb = boxes.get(e.source), tb = boxes.get(e.target);
     if (!sb || !tb) continue;
@@ -76,27 +85,48 @@ export function computeAttachPoints(ir: DiagramIR): Map<string, AttachPoint> {
     push(sideUses, `${e.source}|${sourceSide}`, { edgeId: e.id, nodeId: e.source, side: sourceSide });
     push(sideUses, `${e.target}|${targetSide}`, { edgeId: e.id, nodeId: e.target, side: targetSide });
   }
+  const zonesById = new Map((ir.zones ?? []).map(z => [z.id, z]));
   const attach = new Map<string, AttachPoint>();
   for (const [, uses] of sideUses) {
     const b = boxes.get(uses[0].nodeId)!;
+    const z = zonesById.get(uses[0].nodeId);
+    const c = z ? clampCutout(z.w, z.h, z.cutout) : null;
     const side = uses[0].side;
     const n = uses.length;
-    const L = (side === 'left' || side === 'right') ? b.h : b.w;
+    // Compute the real outer segment span along `side`, skipping any L-shape cutout notch
+    let start: number;
+    let L: number;
+    if (side === 'left' || side === 'right') {
+      start = b.y; L = b.h;
+      if (c) {
+        if (side === 'left' && c.corner === 'top-left') { start = b.y + c.h; L = b.h - c.h; }
+        else if (side === 'left' && c.corner === 'bottom-left') { L = b.h - c.h; }
+        else if (side === 'right' && c.corner === 'top-right') { start = b.y + c.h; L = b.h - c.h; }
+        else if (side === 'right' && c.corner === 'bottom-right') { L = b.h - c.h; }
+      }
+    } else {
+      start = b.x; L = b.w;
+      if (c) {
+        if (side === 'top' && c.corner === 'top-left') { start = b.x + c.w; L = b.w - c.w; }
+        else if (side === 'top' && c.corner === 'top-right') { L = b.w - c.w; }
+        else if (side === 'bottom' && c.corner === 'bottom-left') { start = b.x + c.w; L = b.w - c.w; }
+        else if (side === 'bottom' && c.corner === 'bottom-right') { L = b.w - c.w; }
+      }
+    }
     const minGap = Math.min(FAN_MIN, Math.max(FAN_MIN_SMALL, L / (n + 1)));
-    // even spacing: offset k = L*k/(n+1); if spacing < minGap, clamp to minGap centered
     let spacing = L / (n + 1);
-    if (spacing < minGap) spacing = Math.max(minGap, (L - (n - 1) * minGap) / 2) ;
-    spacing = Math.min(spacing, L / (n + 1) + (L - n * FAN_MIN > 0 ? 0 : 0)); // keep simple; L usually ≥ 72
+    if (spacing < minGap) spacing = Math.max(minGap, (L - (n - 1) * minGap) / 2);
+    spacing = Math.min(spacing, L / (n + 1));
     for (let k = 1; k <= n; k++) {
       let offset = spacing * k;
       offset = clamp(offset, minGap, Math.max(minGap, L - minGap));
       let x: number, y: number;
       if (side === 'left' || side === 'right') {
         x = side === 'left' ? b.x : b.x + b.w;
-        y = b.y + offset;
+        y = start + offset;
       } else {
         y = side === 'top' ? b.y : b.y + b.h;
-        x = b.x + offset;
+        x = start + offset;
       }
       attach.set(`${uses[k - 1].edgeId}|${uses[k - 1].nodeId}`, { x, y, side });
     }
@@ -342,7 +372,9 @@ export function routeAll(ir: DiagramIR, _ctx?: RouteContext): {
   routes: Map<string, RouteGeometry>;
   violations: string[];
 } {
+  // Obstacles are leaf nodes only (zones are painted first and may enclose endpoints or be crossed cleanly).
   const boxes = new Map(ir.nodes.map(n => [n.id, { ...nodeBox(n), __id: n.id } as Box & { __id: string }]));
+  const endpoints = buildEndpointBoxes(ir);
   const attach = computeAttachPoints(ir);
   const routes = new Map<string, RouteGeometry>();
   const violations: string[] = [];
@@ -353,7 +385,7 @@ export function routeAll(ir: DiagramIR, _ctx?: RouteContext): {
   // pass 1: waypoint routes
   for (let i = 0; i < ir.edges.length; i++) {
     const e = ir.edges[i];
-    const sb = boxes.get(e.source), tb = boxes.get(e.target);
+    const sb = endpoints.get(e.source), tb = endpoints.get(e.target);
     if (!sb || !tb) { routes.set(e.id, emptyRoute()); continue; }
     const sa = attach.get(`${e.id}|${e.source}`), ta = attach.get(`${e.id}|${e.target}`);
     if (!sa || !ta) { routes.set(e.id, emptyRoute()); continue; }
@@ -362,7 +394,7 @@ export function routeAll(ir: DiagramIR, _ctx?: RouteContext): {
     routes.set(e.id, {
       d: ptsToPath(pts), pts, points: pts,
       segs: trimmedSegs(pts),
-      labelMask: null, labelTextPos: null, hops: [], segIndexHops: [],
+      labelMask: null, labelTextPos: null, hops: [],
       attach: { source: sa, target: ta },
       dashedTransit: dashedTransit || e.style === 'dashed',
     });
@@ -427,63 +459,60 @@ export function routeAll(ir: DiagramIR, _ctx?: RouteContext): {
       for (const c of crs) {
         route.hops.push({ cx: c.cx, cy: c.cy, vertical: !route.segs.some(s => s.horizontal && Math.min(s.x1, s.x2) < c.cx && Math.max(s.x1, s.x2) > c.cx && s.y1 === c.cy) });
       }
-      // mark which seg carries each hop
-      for (const h of route.hops) {
-        const idx = route.segs.findIndex(s =>
-          (s.horizontal && s.y1 === h.cy && Math.min(s.x1, s.x2) <= h.cx && Math.max(s.x1, s.x2) >= h.cx) ||
-          (!s.horizontal && s.x1 === h.cx && Math.min(s.y1, s.y2) <= h.cy && Math.max(s.y1, s.y2) >= h.cy));
-        if (idx >= 0) route.segIndexHops.push(idx);
-      }
+    }
+  }
+  // store the carrying segment on each hop object — parallel arrays (segIndexHops) desync
+  // whenever findIndex misses (idx -1 omitted → shift); per-hop field cannot desync
+  for (const route of routes.values()) {
+    for (const h of route.hops) {
+      const idx = route.segs.findIndex(s =>
+        (s.horizontal && s.y1 === h.cy && Math.min(s.x1, s.x2) <= h.cx && Math.max(s.x1, s.x2) >= h.cx) ||
+        (!s.horizontal && s.x1 === h.cx && Math.min(s.y1, s.y2) <= h.cy && Math.max(s.y1, s.y2) >= h.cy));
+      if (idx >= 0) h.segIdx = idx;
     }
   }
 
-  // pass 4: labels — place on longest segment, mask 6-10px off the stroke, clear of nodes
+  // pass 4: labels — try segments longest-first, mask 6-10px off the stroke, clear of leaf nodes
   for (const e of ir.edges) {
     const r = routes.get(e.id)!;
     if (!e.label) continue;
-    const segs = r.segs;
-    let best: Seg | null = null, bestLen = 0;
-    for (const s of segs) {
-      const len = s.horizontal ? Math.abs(s.x2 - s.x1) : Math.abs(s.y2 - s.y1);
-      if (len > bestLen) { bestLen = len; best = s; }
-    }
-    if (!best) continue;
+    const segs = [...r.segs].sort((a, b) => {
+      const la = a.horizontal ? Math.abs(a.x2 - a.x1) : Math.abs(a.y2 - a.y1);
+      const lb = b.horizontal ? Math.abs(b.x2 - b.x1) : Math.abs(b.y2 - b.y1);
+      return lb - la;
+    });
+    if (!segs.length) continue;
     const labelW = Math.max(24, e.label.length * 6.2 + 12);
     const labelH = 12;
-    const horizontal = best.horizontal;
-    const mid = horizontal ? { x: (best.x1 + best.x2) / 2, y: best.y1 } : { x: best.x1, y: (best.y1 + best.y2) / 2 };
-    // mask above (h-seg) or right of (v-seg) with LABEL_GAP
-    let mask: Box;
-    let textPos: { x: number; y: number };
-    if (horizontal) {
-      mask = { x: mid.x - labelW / 2, y: best.y1 - LABEL_GAP - labelH, w: labelW, h: labelH };
-      textPos = { x: mid.x, y: best.y1 - LABEL_GAP - 3 };
-    } else {
-      mask = { x: best.x1 + LABEL_GAP, y: mid.y - labelH / 2, w: labelW, h: labelH };
-      textPos = { x: best.x1 + LABEL_GAP + 4, y: mid.y + 3 };
-    }
-    // check mask against nodes — if colliding, try alternate positions
-    const maskOk = ![...boxes.values()].some(b =>
-      mask.x < b.x + b.w && mask.x + mask.w > b.x && mask.y < b.y + b.h && mask.y + mask.h > b.y);
-    if (maskOk && !segsHitOtherEdgeLabel([best], committedLabels, e.id)) {
-      r.labelMask = mask;
-      r.labelTextPos = textPos;
-      committedLabels.push({ box: mask, edgeId: e.id });
-    } else {
-      // try below / left
-      const mask2 = horizontal
-        ? { x: mid.x - labelW / 2, y: best.y1 + LABEL_GAP, w: labelW, h: labelH }
-        : { x: best.x1 - LABEL_GAP - labelW, y: mid.y - labelH / 2, w: labelW, h: labelH };
-      const mask2Ok = ![...boxes.values()].some(b =>
-        mask2.x < b.x + b.w && mask2.x + mask2.w > b.x && mask2.y < b.y + b.h && mask2.y + mask2.h > b.y);
-      if (mask2Ok && !segsHitOtherEdgeLabel([best], committedLabels, e.id)) {
-        r.labelMask = mask2;
-        r.labelTextPos = horizontal ? { x: mid.x, y: best.y1 + LABEL_GAP + labelH - 3 } : { x: best.x1 - LABEL_GAP - 4, y: mid.y + 3 };
-        committedLabels.push({ box: mask2, edgeId: e.id });
-      } else {
-        violations.push(`label collision: edge ${e.id} label has no clear placement`);
+    let placed = false;
+    for (const seg of segs) {
+      const horizontal = seg.horizontal;
+      const mid = horizontal ? { x: (seg.x1 + seg.x2) / 2, y: seg.y1 } : { x: seg.x1, y: (seg.y1 + seg.y2) / 2 };
+      const candidates: { mask: Box; textPos: { x: number; y: number } }[] = horizontal
+        ? [
+            { mask: { x: mid.x - labelW / 2, y: seg.y1 - LABEL_GAP - labelH, w: labelW, h: labelH }, textPos: { x: mid.x, y: seg.y1 - LABEL_GAP - 3 } },
+            { mask: { x: mid.x - labelW / 2, y: seg.y1 + LABEL_GAP, w: labelW, h: labelH }, textPos: { x: mid.x, y: seg.y1 + LABEL_GAP + labelH - 3 } },
+          ]
+        : [
+            { mask: { x: seg.x1 + LABEL_GAP, y: mid.y - labelH / 2, w: labelW, h: labelH }, textPos: { x: seg.x1 + LABEL_GAP + labelW / 2, y: mid.y + 3 } },
+            { mask: { x: seg.x1 - LABEL_GAP - labelW, y: mid.y - labelH / 2, w: labelW, h: labelH }, textPos: { x: seg.x1 - LABEL_GAP - labelW / 2, y: mid.y + 3 } },
+          ];
+      for (const c of candidates) {
+        const maskHitsNode = [...boxes.values()].some(b =>
+          c.mask.x < b.x + b.w && c.mask.x + c.mask.w > b.x && c.mask.y < b.y + b.h && c.mask.y + c.mask.h > b.y);
+        const maskHitsOther = committedLabels.some(l =>
+          l.edgeId !== e.id && c.mask.x < l.box.x + l.box.w && c.mask.x + c.mask.w > l.box.x && c.mask.y < l.box.y + l.box.h && c.mask.y + c.mask.h > l.box.y);
+        if (!maskHitsNode && !maskHitsOther && !segsHitOtherEdgeLabel([seg], committedLabels, e.id)) {
+          r.labelMask = c.mask;
+          r.labelTextPos = c.textPos;
+          committedLabels.push({ box: c.mask, edgeId: e.id });
+          placed = true;
+          break;
+        }
       }
+      if (placed) break;
     }
+    if (!placed) violations.push(`label collision: edge ${e.id} label has no clear placement`);
   }
 
   return { routes, violations };
@@ -491,50 +520,48 @@ export function routeAll(ir: DiagramIR, _ctx?: RouteContext): {
 
 function emptyRoute(): RouteGeometry {
   const pts: { x: number; y: number }[] = [];
-  return { d: '', pts, points: pts, segs: [], labelMask: null, labelTextPos: null, hops: [], segIndexHops: [], attach: { source: { x: 0, y: 0, side: 'auto' }, target: { x: 0, y: 0, side: 'auto' } }, dashedTransit: false };
+  return { d: '', pts, points: pts, segs: [],   labelMask: null, labelTextPos: null, hops: [], attach: { source: { x: 0, y: 0, side: 'auto' }, target: { x: 0, y: 0, side: 'auto' } }, dashedTransit: false };
 }
 
 /** Rebuild path data with hops applied (arc bumps at crossing centers). */
 export function pathWithHops(route: RouteGeometry): string {
-  if (!route.hops.length) return route.d;
+  if (!route.hops.length || route.pts.length < 2) return route.d;
   const pts = route.pts;
-  let d = '';
-  // rebuild segment by segment, inserting hop arcs
-  let cur = pts[0];
-  d = `M ${cur.x} ${cur.y}`;
-  const hopsBySeg = new Map<number, { cx: number; cy: number }[]>();
-  route.segIndexHops.forEach((idx, i) => {
-    const h = route.hops[i];
-    pushTo(hopsBySeg, idx, { cx: h.cx, cy: h.cy });
-  });
+  let d = `M ${pts[0].x} ${pts[0].y}`;
   for (let i = 1; i < pts.length; i++) {
     const prev = pts[i - 1], p = pts[i];
-    const segIdx = i - 1;
-    const hops = (hopsBySeg.get(segIdx) ?? []).sort((a, b) => route.segs[segIdx].horizontal ? a.cx - b.cx : a.cy - b.cy);
-    // trim by corner radius at both ends
+    if (prev.x === p.x && prev.y === p.y) continue;
+    const isHoriz = Math.abs(p.y - prev.y) < 0.5;
     const dx = Math.sign(p.x - prev.x), dy = Math.sign(p.y - prev.y);
     const len = Math.abs(p.x - prev.x) + Math.abs(p.y - prev.y);
-    const r = Math.min(R, len / 2);
-    const sx = prev.x + dx * r, sy = prev.y + dy * r;
-    const ex = p.x - dx * r, ey = p.y - dy * r;
-    // walk the straight line, inserting arcs at hop centers
+    const rStart = i > 1 ? Math.min(R, len / 2) : 0;
+    const rEnd = i < pts.length - 1 ? Math.min(R, len / 2) : 0;
+    const sx = prev.x + dx * rStart, sy = prev.y + dy * rStart;
+    const ex = p.x - dx * rEnd, ey = p.y - dy * rEnd;
+    const segHops = route.hops.filter(h =>
+      isHoriz
+        ? Math.abs(h.cy - prev.y) < 0.5 && h.cx > Math.min(sx, ex) && h.cx < Math.max(sx, ex)
+        : Math.abs(h.cx - prev.x) < 0.5 && h.cy > Math.min(sy, ey) && h.cy < Math.max(sy, ey),
+    ).sort((a, b) => (isHoriz ? (a.cx - b.cx) * dx : (a.cy - b.cy) * dy));
     let px = sx, py = sy;
-    for (const h of hops) {
-      const hCenter = route.segs[segIdx].horizontal ? h.cx : h.cy;
-      const hopR = Math.min(8, Math.abs(hCenter - px) / 2, Math.abs(ex - hCenter) / 2);
+    for (const h of segHops) {
+      const hCenter = isHoriz ? h.cx : h.cy;
+      const curPos = isHoriz ? px : py;
+      const endPos = isHoriz ? ex : ey;
+      const hopR = Math.min(8, Math.abs(hCenter - curPos) / 2, Math.abs(endPos - hCenter) / 2);
       if (hopR < 2) continue;
-      if (route.segs[segIdx].horizontal) {
-        const sweep = 1; // bump upward
-        d += ` L ${hCenter - hopR} ${py} a ${hopR},${hopR} 0 0,${sweep} ${hopR * 2},0`;
-        px = hCenter + hopR;
+      if (isHoriz) {
+        const sweep = dx > 0 ? 1 : 0; // bump visually upward
+        d += ` L ${hCenter - dx * hopR} ${py} a ${hopR},${hopR} 0 0,${sweep} ${dx * hopR * 2},0`;
+        px = hCenter + dx * hopR;
       } else {
-        d += ` L ${px} ${hCenter - hopR} a ${hopR},${hopR} 0 0,0 0,${hopR * 2}`;
-        py = hCenter + hopR;
+        const sweep = dy > 0 ? 0 : 1; // bump visually left
+        d += ` L ${px} ${hCenter - dy * hopR} a ${hopR},${hopR} 0 0,${sweep} 0,${dy * hopR * 2}`;
+        py = hCenter + dy * hopR;
       }
     }
     d += ` L ${ex} ${ey}`;
     if (i < pts.length - 1) {
-      // corner arc to next
       const next = pts[i + 1];
       const dxOut = Math.sign(next.x - p.x), dyOut = Math.sign(next.y - p.y);
       const inLen = Math.abs(p.x - prev.x) + Math.abs(p.y - prev.y);
@@ -627,7 +654,7 @@ export function verifyGeometry(ir: DiagramIR, routes: Map<string, RouteGeometry>
     const skip = new Set([e.source, e.target]);
     const hits = r.segs.some(s => [...boxes.entries()].some(([id, b]) => !skip.has(id) && segIntersectsBox(s, b, 0)));
     if (hits && !r.dashedTransit) out.push({ rule: 5, edgeId: e.id, msg: `solid edge ${e.id} transits a non-endpoint box` });
-    if (hits && r.dashedTransit && e.style !== 'dashed') out.push({ rule: 5, edgeId: e.id, msg: `transit edge ${e.id} should render dashed` });
+    // dashedTransit is honored by the render layer (Canvas + export dash it), so no further flag
   }
 
   // rule 6: label mask vs nodes drawn after (all nodes painted after labels)

@@ -23,10 +23,16 @@ export interface OmpPanelProps {
   sessionId: string | null;
   onSessionMode: (m: SessionMode) => void;
   onSessionId: (id: string | null) => void;
+  /** pre-filled prompt (e.g. REDRAW · DESIGN preset); read once at mount */
+  initialInstruction?: string | null;
 }
 
-export function OmpPanel({ ir, pendingOps, status, statusMsg, elapsed, onPrompt, onCancel, onApply, onDiscard, onToggleOp, disabledOps, theme, sessionMode, sessionId, onSessionMode, onSessionId }: OmpPanelProps) {
-  const [instruction, setInstruction] = useState('');
+export function OmpPanel({ ir, pendingOps, status, statusMsg, elapsed, onPrompt, onCancel, onApply, onDiscard, onToggleOp, disabledOps, theme, sessionMode, sessionId, onSessionMode, onSessionId, initialInstruction }: OmpPanelProps) {
+  const [instruction, setInstruction] = useState(initialInstruction ?? '');
+  // preset (REDRAW · DESIGN) must apply even when the drawer is already open
+  useEffect(() => {
+    if (initialInstruction) setInstruction(initialInstruction);
+  }, [initialInstruction]);
   const [files, setFiles] = useState('');
   const [sessions, setSessions] = useState<{ orca: SessionInfo[]; omp: SessionInfo[] }>({ orca: [], omp: [] });
   const loadSessions = useCallback(() => {

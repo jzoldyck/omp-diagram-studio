@@ -4,11 +4,13 @@ import { chromium, type Page } from 'playwright';
 import { strict as assert } from 'node:assert';
 
 const BASE = 'http://127.0.0.1:4177';
+// own scratch file so breaks start empty regardless of the default live canvas
+const SCRATCH = '/tmp/omp-break2.json';
+import { rmSync } from 'node:fs';
 
 async function fresh(page: Page): Promise<void> {
-  await page.goto(BASE);
-  await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-  await page.reload();
+  rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+  await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
   await page.waitForSelector('[data-testid="canvas-svg"]');
 }
 

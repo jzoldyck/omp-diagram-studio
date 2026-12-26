@@ -44,3 +44,35 @@
 - **[VERIFIED] Tidy preserves dragged pins** — dragged node keeps its exact position (toast says
   "pinned nodes kept"); only unpinned nodes re-band.
 - **[VERIFIED] Tight-corridor drag** — no crash, pill stays alive, routes re-fan cleanly.
+
+## Round 6 (drag blank-page, owner report 2026-12-26)
+- **[FIXED] Page went blank while dragging across nested zones** — when one edge was the hop edge
+  for ≥2 crossing pairs, pass 3 re-walked `route.hops` per pair and pushed duplicate
+  `segIndexHops` entries, desyncing it from `hops`; `pathWithHops` then read `hops[i]` out of range
+  (`undefined.cx` TypeError) during render, so React unmounted the whole tree. Fix: compute
+  `segIndexHops` once per route after all pairs, positionally aligned with `hops`
+  (`src/core/router.ts`). Regression test: dashed edge hopping 3 crossings
+  (`tests/router.test.ts`).
+- **[FIXED] ctrl+wheel zoom logged a console error** — React attaches wheel passively, so
+  `onWheel`'s `preventDefault()` warned and the browser scrolled alongside the zoom. Fix: native
+  `wheel` listener with `{ passive: false }` on the svg (`src/app/Canvas.tsx`).
+- **[VERIFIED] drag repro suite** — nested-zone node/zone/L-shape/resize/elbow/overlap/zoom drags
+  all render with zero console or page errors (playwright, `tests/e2e/`).
+- **[FLAKY, unrelated] omp live path** — one e2e run hit a browser network console error when the
+  live omp call failed; fixture-fallback runs stay clean.
+- **[FIXED] Browser blank on AI/API-built diagrams** — App boot only read localStorage; without
+  `?file=` it never fetched the server's default live file, so a diagram built via
+  `POST /api/ir/patch` (owner-as-user session) showed an empty canvas with starters. Fix: hydrate
+  `/api/ir` + SSE on boot when the server live file is non-empty (server content wins; empty
+  server file keeps offline localStorage work). E2E covered by `tests/e2e/user-journey.ts`
+  phase 1 (no `?file=`, live content + no starters).
+- **[FIXED] verifier rule 5 false "should render dashed"** — Canvas/export dash routes whose
+  `dashedTransit` is set, but verifyGeometry still flagged them (`r5:e11,e12` on the migration
+  diagram). Fix: drop the second rule-5 flag; render layer owns the dashed styling.
+- **[FIXED] PNG export cropped to ~386×300** — exported SVG had only a `viewBox`; `<img>`-based
+  rasterization fell back to the 300px intrinsic default. Fix: emit explicit `width`/`height`
+  on the SVG root (`src/app/export.ts`); PNG now 2360×1832 for the same diagram.
+- **[FIXED] drive.spec collided with the live canvas** — it drove the shared default live file;
+  with hydration it now loads someone's real diagram. Fix: drive runs on its own scratch file
+  (`/tmp/omp-drive-e2e.json`, deleted per run) via `?file=`; journey does the read-only default
+  hydration check + a full editing round on its own scratch.

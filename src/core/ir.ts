@@ -1,10 +1,22 @@
 /**
- * Diagram IR types + graph patch engine (Prototype A/B core, shared with the app).
- * Canonical IR per schemas/diagram-ir.schema.json; ops per schemas/graph-patch.schema.json.
+ * Diagram IR types + graph patch engine (shared across core, app, server, and CLI).
+ * Supports both compact editorial diagrams and enterprise nested architecture diagrams
+ * aligned with diagram-design skill (SKILL.md + output-spec.md + type-nested.md).
  */
 
-export type DiagramType = 'architecture' | 'flowchart' | 'data-flow' | 'layer-stack' | 'swimlane';
+export type DiagramType = 'architecture' | 'flowchart' | 'data-flow' | 'layer-stack' | 'swimlane' | 'nested' | 'deployment';
+export type DetailLevel = 'balanced' | 'faithful' | 'simplified';
 export type NodeRole = 'focal' | 'backend' | 'store' | 'external' | 'input' | 'optional' | 'security';
+export type NodeStatus = 'default' | 'retiring' | 'target' | 'proposed' | 'active';
+export type ZoneStyle = 'default' | 'dashed' | 'tinted' | 'retiring' | 'target' | 'proposed' | 'active';
+export type ZoneCutoutCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+export interface ZoneCutout {
+  corner: ZoneCutoutCorner;
+  /** Width of the rectangular notch cut out from that corner (4px grid) */
+  w: number;
+  /** Height of the rectangular notch cut out from that corner (4px grid) */
+  h: number;
+}
 export type EdgeStyle = 'default' | 'accent' | 'link' | 'dashed';
 export type Dir = 'auto' | 'left' | 'right' | 'top' | 'bottom';
 
@@ -14,6 +26,9 @@ export interface NodeIR {
   sublabel?: string;
   tag?: string;
   role: NodeRole;
+  status?: NodeStatus;
+  icon?: string;
+  align?: 'center' | 'left';
   x: number; y: number; w: number; h: number;
   pinned: boolean;
   zone?: string | null;
@@ -21,10 +36,13 @@ export interface NodeIR {
 
 export interface EdgeIR {
   id: string;
+  /** Node ID or Zone ID */
   source: string;
+  /** Node ID or Zone ID */
   target: string;
   label?: string;
   style: EdgeStyle;
+  bidirectional?: boolean;
   sourceDir: Dir;
   targetDir: Dir;
 }
@@ -32,13 +50,31 @@ export interface EdgeIR {
 export interface ZoneIR {
   id: string;
   label: string;
+  /** Optional right-aligned mono metadata/namespace tag (e.g. ns-prod) */
+  meta?: string;
+  /** Optional parent ZoneIR id for multi-level nested containers (up to depth 6) */
+  parent?: string | null;
+  icon?: string;
+  style?: ZoneStyle;
+  align?: 'left' | 'right';
+  /** Optional corner cutout to turn this zone into a seamless L-shaped container (┘ └ ┐ ┌) */
+  cutout?: ZoneCutout | null;
+  /** Optional explicit closed orthogonal polygon vertices (for arbitrary rectilinear shapes) */
+  points?: [number, number][] | null;
   x: number; y: number; w: number; h: number;
 }
 
 export interface DiagramIR {
   version: 1;
   type: DiagramType;
-  meta: { title: string; subtitle?: string; theme: 'light' | 'dark'; skin: string };
+  meta: {
+    title: string;
+    subtitle?: string;
+    theme: 'light' | 'dark';
+    skin: string;
+    detail?: DetailLevel;
+    legend?: boolean;
+  };
   zones: ZoneIR[];
   nodes: NodeIR[];
   edges: EdgeIR[];
@@ -48,7 +84,7 @@ export interface DiagramIR {
 export const snap4 = (v: number) => Math.round(v / 4) * 4;
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 export function emptyIR(title = 'Untitled diagram', type: DiagramType = 'architecture'): DiagramIR {
-  return { version: 1, type, meta: { title, theme: 'light', skin: 'default' }, zones: [], nodes: [], edges: [] };
+  return { version: 1, type, meta: { title, theme: 'light', skin: 'default', detail: 'balanced' }, zones: [], nodes: [], edges: [] };
 }
 export const uid = (() => {
   let n = 0;
@@ -56,55 +92,264 @@ export const uid = (() => {
 })();
 
 export const DEFAULT_W = 160, DEFAULT_H = 72;
+export const MIN_NODE_W = 80, MIN_NODE_H = 48;
+export const MIN_ZONE_W = 120, MIN_ZONE_H = 80;
+export const MAX_ZONES = 32;
 
 export function makeNode(label: string, x: number, y: number, role: NodeRole = 'backend', sublabel?: string): NodeIR {
   return { id: uid('n'), label, sublabel, role, x: snap4(x), y: snap4(y), w: DEFAULT_W, h: DEFAULT_H, pinned: false, zone: null };
 }
-export function makeEdge(source: string, target: string, style: EdgeStyle = 'default', label?: string): EdgeIR {
-  return { id: uid('e'), source, target, label, style, sourceDir: 'auto', targetDir: 'auto' };
+export function makeEdge(source: string, target: string, style: EdgeStyle = 'default', label?: string, bidirectional?: boolean): EdgeIR {
+  return { id: uid('e'), source, target, label, style, bidirectional: bidirectional || undefined, sourceDir: 'auto', targetDir: 'auto' };
+}
+
+/** Nesting depth of a zone (0 = top-level, 1 = child of top-level, ...). Cycle-safe. */
+export function zoneDepth(zones: ZoneIR[], id: string): number {
+  const byId = new Map(zones.map(z => [z.id, z]));
+  let depth = 0;
+  const seen = new Set<string>([id]);
+  let cur = byId.get(id);
+  while (cur?.parent && byId.has(cur.parent) && !seen.has(cur.parent)) {
+    seen.add(cur.parent);
+    depth++;
+    cur = byId.get(cur.parent);
+  }
+  return depth;
+}
+
+/** Sort zones outer → inner so paint order always puts children above parents. */
+export function sortZonesByDepth(zones: ZoneIR[]): ZoneIR[] {
+  return [...zones].sort((a, b) => zoneDepth(zones, a.id) - zoneDepth(zones, b.id));
+}
+
+/** Collect a zone and all its descendant zone IDs (cycle-safe). */
+export function descendantZoneIds(zones: ZoneIR[], rootId: string): Set<string> {
+  const out = new Set<string>([rootId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const z of zones) {
+      if (z.parent && out.has(z.parent) && !out.has(z.id)) {
+        out.add(z.id);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+
+/** Clamp a cutout safely inside a zone so the resulting L-shape never degenerates. */
+export function clampCutout(w: number, h: number, cutout?: ZoneCutout | null): ZoneCutout | null {
+  if (!cutout) return null;
+  const maxW = Math.max(16, snap4(w - 48));
+  const maxH = Math.max(16, snap4(h - 48));
+  if (w < 96 || h < 96) return null;
+  return {
+    corner: cutout.corner,
+    w: clamp(snap4(cutout.w), 24, maxW),
+    h: clamp(snap4(cutout.h), 24, maxH),
+  };
+}
+
+/** Clockwise orthogonal polygon vertices for any zone (rect, L-shape cutout, or explicit points). */
+export function zonePolygonPoints(z: ZoneIR): [number, number][] {
+  if (z.points && z.points.length >= 4) return z.points;
+  const c = clampCutout(z.w, z.h, z.cutout);
+  const { x, y, w, h } = z;
+  if (!c) {
+    return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+  }
+  const { corner, w: cw, h: ch } = c;
+  switch (corner) {
+    case 'top-left': // ┘ shape (tall right wing + wide bottom foot)
+      return [
+        [x + cw, y],
+        [x + w, y],
+        [x + w, y + h],
+        [x, y + h],
+        [x, y + ch],
+        [x + cw, y + ch],
+      ];
+    case 'top-right': // └ shape (tall left wing + wide bottom foot)
+      return [
+        [x, y],
+        [x + w - cw, y],
+        [x + w - cw, y + ch],
+        [x + w, y + ch],
+        [x + w, y + h],
+        [x, y + h],
+      ];
+    case 'bottom-left': // ┐ shape (wide top bar + tall right leg)
+      return [
+        [x, y],
+        [x + w, y],
+        [x + w, y + h],
+        [x + cw, y + h],
+        [x + cw, y + h - ch],
+        [x, y + h - ch],
+      ];
+    case 'bottom-right': // ┌ shape (wide top bar + tall left leg)
+      return [
+        [x, y],
+        [x + w, y],
+        [x + w, y + h - ch],
+        [x + w - cw, y + h - ch],
+        [x + w - cw, y + h],
+        [x, y + h],
+      ];
+  }
+}
+
+/** Closed SVG path for a polygon with smooth rounded r=8 corners on both convex and concave bends. */
+export function roundedPolygonPath(pts: [number, number][], radius = 8): string {
+  const n = pts.length;
+  if (n < 3) return '';
+  const cmds: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - 1 + n) % n];
+    const cur = pts[i];
+    const next = pts[(i + 1) % n];
+    const dx1 = cur[0] - prev[0], dy1 = cur[1] - prev[1];
+    const dx2 = next[0] - cur[0], dy2 = next[1] - cur[1];
+    const len1 = Math.hypot(dx1, dy1);
+    const len2 = Math.hypot(dx2, dy2);
+    const r = Math.min(radius, len1 / 2, len2 / 2);
+    const ax = cur[0] - (len1 ? (dx1 / len1) * r : 0);
+    const ay = cur[1] - (len1 ? (dy1 / len1) * r : 0);
+    const bx = cur[0] + (len2 ? (dx2 / len2) * r : 0);
+    const by = cur[1] + (len2 ? (dy2 / len2) * r : 0);
+    if (i === 0) cmds.push(`M ${ax} ${ay}`);
+    else cmds.push(`L ${ax} ${ay}`);
+    cmds.push(`Q ${cur[0]} ${cur[1]} ${bx} ${by}`);
+  }
+  cmds.push('Z');
+  return cmds.join(' ');
+}
+
+/** Ray-casting point-in-polygon test (inclusive of edges). */
+export function pointInPolygon(px: number, py: number, pts: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i];
+    const [xj, yj] = pts[j];
+    // On-edge check
+    const minX = Math.min(xi, xj) - 0.5, maxX = Math.max(xi, xj) + 0.5;
+    const minY = Math.min(yi, yj) - 0.5, maxY = Math.max(yi, yj) + 0.5;
+    if (px >= minX && px <= maxX && py >= minY && py <= maxY) {
+      const cross = Math.abs((px - xi) * (yj - yi) - (py - yi) * (xj - xi));
+      if (cross <= 0.5 * Math.hypot(xj - xi, yj - yi)) return true;
+    }
+    const intersect = ((yi > py) !== (yj > py)) &&
+      (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/** Top header strip of a zone — stays inside the real top wing when L-shaped with a top cutout. */
+export function zoneHeaderRect(z: ZoneIR): { x: number; y: number; w: number; h: number } {
+  const c = clampCutout(z.w, z.h, z.cutout);
+  if (c?.corner === 'top-left') return { x: z.x + c.w, y: z.y, w: z.w - c.w, h: 28 };
+  if (c?.corner === 'top-right') return { x: z.x, y: z.y, w: z.w - c.w, h: 28 };
+  if (z.points && z.points.length >= 4) {
+    const minY = Math.min(...z.points.map(p => p[1]));
+    const topPts = z.points.filter(p => Math.abs(p[1] - minY) <= 1).map(p => p[0]);
+    if (topPts.length >= 2) {
+      const minX = Math.min(...topPts), maxX = Math.max(...topPts);
+      return { x: minX, y: minY, w: Math.max(80, maxX - minX), h: 28 };
+    }
+  }
+  return { x: z.x, y: z.y, w: z.w, h: 28 };
+}
+
+/** Inner concave elbow coordinate of an L-shaped cutout zone (used for interactive drag handle). */
+export function zoneElbowPoint(z: ZoneIR): { x: number; y: number } | null {
+  const c = clampCutout(z.w, z.h, z.cutout);
+  if (!c) return null;
+  switch (c.corner) {
+    case 'top-left': return { x: z.x + c.w, y: z.y + c.h };
+    case 'top-right': return { x: z.x + z.w - c.w, y: z.y + c.h };
+    case 'bottom-left': return { x: z.x + c.w, y: z.y + z.h - c.h };
+    case 'bottom-right': return { x: z.x + z.w - c.w, y: z.y + z.h - c.h };
+  }
+}
+
+/** True if a node belongs to a zone (by explicit n.zone OR geometrically inside its polygon). */
+export function isNodeInZone(n: NodeIR, z: ZoneIR): boolean {
+  if (n.zone === z.id) return true;
+  const cx = n.x + n.w / 2, cy = n.y + n.h / 2;
+  return pointInPolygon(cx, cy, zonePolygonPoints(z));
 }
 
 export function countFocal(ir: DiagramIR) { return ir.nodes.filter(n => n.role === 'focal').length; }
+
+export function budgetLimits(detail: DetailLevel = 'balanced'): { nodes: number; edges: number; zones: number } {
+  switch (detail) {
+    case 'faithful': return { nodes: 24, edges: 32, zones: 16 };
+    case 'simplified': return { nodes: 7, edges: 9, zones: 3 };
+    default: return { nodes: 9, edges: 12, zones: 3 };
+  }
+}
+
 export function budgetWarnings(ir: DiagramIR): string[] {
+  const detail = ir.meta.detail ?? 'balanced';
+  const lim = budgetLimits(detail);
   const w: string[] = [];
-  if (ir.nodes.length > 9) w.push(`${ir.nodes.length} nodes — over the 9-node editorial budget; consider Overview + Detail split`);
-  if (ir.edges.length > 12) w.push(`${ir.edges.length} arrows — over the 12-arrow budget`);
+  if (ir.nodes.length > lim.nodes) {
+    w.push(`${ir.nodes.length} nodes — over the ${lim.nodes}-node ${detail} budget; consider Overview + Detail split`);
+  }
+  if (ir.edges.length > lim.edges) w.push(`${ir.edges.length} arrows — over the ${lim.edges}-arrow budget`);
   if (countFocal(ir) > 2) w.push(`${countFocal(ir)} focal accents — accent is for 1–2 elements max`);
-  if (ir.zones.length > 3) w.push(`${ir.zones.length} zones — max 3 per diagram`);
+  if (ir.zones.length > lim.zones) w.push(`${ir.zones.length} zones — max ${lim.zones} in ${detail} mode`);
+  const maxDepth = ir.zones.reduce((m, z) => Math.max(m, zoneDepth(ir.zones, z.id) + 1), 0);
+  if (maxDepth > 6) w.push(`zone nesting depth ${maxDepth} — max 6 levels`);
   return w;
 }
 
 // ---------- graph ops (human + AI share these) ----------
 export type GraphOp =
-  | { op: 'add_node'; id: string; label: string; sublabel?: string; tag?: string; role?: NodeRole; x?: number; y?: number; zone?: string | null }
-  | { op: 'update_node'; id: string; label?: string; sublabel?: string; tag?: string; role?: NodeRole; zone?: string | null }
+  | { op: 'add_node'; id: string; label: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; x?: number; y?: number; w?: number; h?: number; zone?: string | null }
+  | { op: 'update_node'; id: string; label?: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; w?: number; h?: number; zone?: string | null }
   | { op: 'move_node'; id: string; x: number; y: number }
+  | { op: 'resize_node'; id: string; w: number; h: number }
   | { op: 'remove_node'; id: string }
-  | { op: 'add_edge'; id: string; source: string; target: string; label?: string; style?: EdgeStyle }
-  | { op: 'update_edge'; id: string; label?: string; style?: EdgeStyle }
+  | { op: 'add_edge'; id: string; source: string; target: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
+  | { op: 'update_edge'; id: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
   | { op: 'remove_edge'; id: string }
-  | { op: 'add_zone'; id: string; label: string; x: number; y: number; w: number; h: number }
+  | { op: 'add_zone'; id: string; label: string; x: number; y: number; w: number; h: number; parent?: string | null; meta?: string; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; cutout?: ZoneCutout | null; points?: [number, number][] | null }
+  | { op: 'update_zone'; id: string; label?: string; meta?: string; parent?: string | null; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; cutout?: ZoneCutout | null; points?: [number, number][] | null; x?: number; y?: number; w?: number; h?: number }
+  | { op: 'move_zone'; id: string; dx: number; dy: number }
+  | { op: 'resize_zone'; id: string; w: number; h: number; x?: number; y?: number }
   | { op: 'remove_zone'; id: string }
-  | { op: 'update_meta'; title?: string; subtitle?: string };
+  | { op: 'update_meta'; title?: string; subtitle?: string; detail?: DetailLevel; legend?: boolean };
 
 export function humanOp(op: GraphOp): string {
   switch (op.op) {
-    case 'add_node': return `Add node "${op.label}"${op.role ? ` (${op.role})` : ''}${op.zone ? ` in zone ${op.zone}` : ''}`;
-    case 'update_node': return `Update node "${op.id}"${op.label ? ` → "${op.label}"` : ''}${op.role ? ` → ${op.role}` : ''}`;
+    case 'add_node': return `Add node "${op.label}"${op.role ? ` (${op.role})` : ''}${op.status && op.status !== 'default' ? ` [${op.status}]` : ''}${op.zone ? ` in zone ${op.zone}` : ''}`;
+    case 'update_node': return `Update node "${op.id}"${op.label ? ` → "${op.label}"` : ''}${op.role ? ` → ${op.role}` : ''}${op.status ? ` [${op.status}]` : ''}`;
     case 'move_node': return `Move node "${op.id}"`;
+    case 'resize_node': return `Resize node "${op.id}" → ${op.w}×${op.h}`;
     case 'remove_node': return `Remove node "${op.id}"`;
-    case 'add_edge': return `Connect "${op.source}" → "${op.target}"${op.label ? ` (${op.label})` : ''}`;
+    case 'add_edge': return `Connect "${op.source}" ${op.bidirectional ? '↔' : '→'} "${op.target}"${op.label ? ` (${op.label})` : ''}`;
     case 'update_edge': return `Update edge "${op.id}"`;
     case 'remove_edge': return `Remove edge "${op.id}"`;
-    case 'add_zone': return `Add zone "${op.label}"`;
+    case 'add_zone': return `Add zone "${op.label}"${op.parent ? ` in ${op.parent}` : ''}`;
+    case 'update_zone': return `Update zone "${op.id}"${op.label ? ` → "${op.label}"` : ''}`;
+    case 'move_zone': return `Move zone "${op.id}" (${op.dx >= 0 ? '+' : ''}${op.dx}, ${op.dy >= 0 ? '+' : ''}${op.dy})`;
+    case 'resize_zone': return `Resize zone "${op.id}" → ${op.w}×${op.h}`;
     case 'remove_zone': return `Remove zone "${op.id}"`;
-    case 'update_meta': return `Update title${op.title ? ` → "${op.title}"` : ''}`;
+    case 'update_meta': return `Update meta${op.title ? ` → "${op.title}"` : ''}${op.detail ? ` [${op.detail}]` : ''}`;
   }
+}
+
+function hasEndpoint(ir: DiagramIR, id: string): boolean {
+  return ir.nodes.some(n => n.id === id) || ir.zones.some(z => z.id === id);
 }
 
 /** Apply ops to an IR, returning a NEW IR. Pure — the reducer for undo/redo and AI patches. */
 export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applied: GraphOp[]; rejected: string[] } {
-  let cur: DiagramIR = structuredClone(ir);
+  const cur: DiagramIR = structuredClone(ir);
+  if (!Array.isArray(cur.zones)) cur.zones = [];
   const applied: GraphOp[] = [];
   const rejected: string[] = [];
   for (const op of ops) {
@@ -113,9 +358,15 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
         case 'add_node': {
           if (cur.nodes.some(n => n.id === op.id)) throw new Error(`node ${op.id} exists`);
           const x = snap4(op.x ?? 400), y = snap4(op.y ?? 300);
+          const w = Math.max(MIN_NODE_W, snap4(op.w ?? DEFAULT_W));
+          const h = Math.max(MIN_NODE_H, snap4(op.h ?? DEFAULT_H));
           cur.nodes.push({
             id: op.id, label: op.label, sublabel: op.sublabel, tag: op.tag,
-            role: op.role ?? 'backend', x, y, w: DEFAULT_W, h: DEFAULT_H, pinned: false, zone: op.zone ?? null,
+            role: op.role ?? 'backend',
+            status: op.status && op.status !== 'default' ? op.status : undefined,
+            icon: op.icon || undefined,
+            align: op.align,
+            x, y, w, h, pinned: false, zone: op.zone ?? null,
           });
           break;
         }
@@ -126,13 +377,26 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.sublabel !== undefined) n.sublabel = op.sublabel || undefined;
           if (op.tag !== undefined) n.tag = op.tag || undefined;
           if (op.role !== undefined) n.role = op.role;
+          if (op.status !== undefined) n.status = op.status === 'default' ? undefined : op.status;
+          if (op.icon !== undefined) n.icon = op.icon || undefined;
+          if (op.align !== undefined) n.align = op.align;
+          if (op.w !== undefined) n.w = Math.max(MIN_NODE_W, snap4(op.w));
+          if (op.h !== undefined) n.h = Math.max(MIN_NODE_H, snap4(op.h));
           if (op.zone !== undefined) n.zone = op.zone;
           break;
         }
         case 'move_node': {
           const n = cur.nodes.find(n => n.id === op.id);
           if (!n) throw new Error(`node ${op.id} missing`);
-          n.x = snap4(op.x); n.y = snap4(op.y); n.pinned = true; // explicit move = pin
+          n.x = snap4(op.x); n.y = snap4(op.y); n.pinned = true;
+          break;
+        }
+        case 'resize_node': {
+          const n = cur.nodes.find(n => n.id === op.id);
+          if (!n) throw new Error(`node ${op.id} missing`);
+          n.w = Math.max(MIN_NODE_W, snap4(op.w));
+          n.h = Math.max(MIN_NODE_H, snap4(op.h));
+          n.pinned = true;
           break;
         }
         case 'remove_node': {
@@ -144,9 +408,15 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
         }
         case 'add_edge': {
           if (cur.edges.some(e => e.id === op.id)) throw new Error(`edge ${op.id} exists`);
-          if (!cur.nodes.some(n => n.id === op.source)) throw new Error(`source ${op.source} missing`);
-          if (!cur.nodes.some(n => n.id === op.target)) throw new Error(`target ${op.target} missing`);
-          cur.edges.push({ id: op.id, source: op.source, target: op.target, label: op.label, style: op.style ?? 'default', sourceDir: 'auto', targetDir: 'auto' });
+          if (!hasEndpoint(cur, op.source)) throw new Error(`source ${op.source} missing`);
+          if (!hasEndpoint(cur, op.target)) throw new Error(`target ${op.target} missing`);
+          cur.edges.push({
+            id: op.id, source: op.source, target: op.target, label: op.label,
+            style: op.style ?? 'default',
+            bidirectional: op.bidirectional || undefined,
+            sourceDir: op.sourceDir ?? 'auto',
+            targetDir: op.targetDir ?? 'auto',
+          });
           break;
         }
         case 'update_edge': {
@@ -154,6 +424,9 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (!e) throw new Error(`edge ${op.id} missing`);
           if (op.label !== undefined) e.label = op.label || undefined;
           if (op.style !== undefined) e.style = op.style;
+          if (op.bidirectional !== undefined) e.bidirectional = op.bidirectional || undefined;
+          if (op.sourceDir !== undefined) e.sourceDir = op.sourceDir;
+          if (op.targetDir !== undefined) e.targetDir = op.targetDir;
           break;
         }
         case 'remove_edge': {
@@ -164,20 +437,113 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
         }
         case 'add_zone': {
           if (cur.zones.some(z => z.id === op.id)) throw new Error(`zone ${op.id} exists`);
-          if (cur.zones.length >= 3) throw new Error('max 3 zones');
-          cur.zones.push({ id: op.id, label: op.label, x: snap4(op.x), y: snap4(op.y), w: snap4(op.w), h: snap4(op.h) });
+          if (cur.zones.length >= MAX_ZONES) throw new Error(`max ${MAX_ZONES} zones`);
+          if (op.parent && !cur.zones.some(z => z.id === op.parent)) throw new Error(`parent zone ${op.parent} missing`);
+          const zw = Math.max(MIN_ZONE_W, snap4(op.w));
+          const zh = Math.max(MIN_ZONE_H, snap4(op.h));
+          const cutout = clampCutout(zw, zh, op.cutout) ?? undefined;
+          const points = op.points && op.points.length >= 4
+            ? op.points.map(([px, py]): [number, number] => [snap4(px), snap4(py)])
+            : undefined;
+          cur.zones.push({
+            id: op.id, label: op.label,
+            meta: op.meta || undefined,
+            parent: op.parent ?? null,
+            icon: op.icon || undefined,
+            style: op.style && op.style !== 'default' ? op.style : undefined,
+            align: op.align,
+            cutout,
+            points,
+            x: snap4(op.x), y: snap4(op.y),
+            w: zw, h: zh,
+          });
+          break;
+        }
+        case 'update_zone': {
+          const z = cur.zones.find(z => z.id === op.id);
+          if (!z) throw new Error(`zone ${op.id} missing`);
+          if (op.label !== undefined) z.label = op.label;
+          if (op.meta !== undefined) z.meta = op.meta || undefined;
+          if (op.icon !== undefined) z.icon = op.icon || undefined;
+          if (op.style !== undefined) z.style = op.style === 'default' ? undefined : op.style;
+          if (op.align !== undefined) z.align = op.align;
+          if (op.parent !== undefined) {
+            if (op.parent === z.id) throw new Error('zone cannot parent itself');
+            if (op.parent && descendantZoneIds(cur.zones, z.id).has(op.parent)) throw new Error('cyclic zone parent');
+            z.parent = op.parent;
+          }
+          if (op.x !== undefined) z.x = snap4(op.x);
+          if (op.y !== undefined) z.y = snap4(op.y);
+          if (op.w !== undefined) z.w = Math.max(MIN_ZONE_W, snap4(op.w));
+          if (op.h !== undefined) z.h = Math.max(MIN_ZONE_H, snap4(op.h));
+          if (op.cutout !== undefined) {
+            z.cutout = op.cutout ? (clampCutout(z.w, z.h, op.cutout) ?? undefined) : undefined;
+            if (z.cutout) z.points = undefined;
+          } else if (z.cutout) {
+            z.cutout = clampCutout(z.w, z.h, z.cutout) ?? undefined;
+          }
+          if (op.points !== undefined) {
+            z.points = op.points && op.points.length >= 4
+              ? op.points.map(([px, py]): [number, number] => [snap4(px), snap4(py)])
+              : undefined;
+            if (z.points) z.cutout = undefined;
+          }
+          break;
+        }
+        case 'move_zone': {
+          const root = cur.zones.find(z => z.id === op.id);
+          if (!root) throw new Error(`zone ${op.id} missing`);
+          const dx = snap4(op.dx), dy = snap4(op.dy);
+          const desc = descendantZoneIds(cur.zones, root.id);
+          // collect child nodes BEFORE moving zones so polygon containment works cleanly
+          const affectedNodes = cur.nodes.filter(n =>
+            (n.zone && desc.has(n.zone)) || isNodeInZone(n, root),
+          );
+          for (const z of cur.zones) {
+            if (desc.has(z.id)) {
+              z.x = snap4(z.x + dx);
+              z.y = snap4(z.y + dy);
+              if (z.points) z.points = z.points.map(([px, py]): [number, number] => [snap4(px + dx), snap4(py + dy)]);
+            }
+          }
+          for (const n of affectedNodes) {
+            n.x = snap4(n.x + dx); n.y = snap4(n.y + dy); n.pinned = true;
+          }
+          break;
+        }
+        case 'resize_zone': {
+          const z = cur.zones.find(z => z.id === op.id);
+          if (!z) throw new Error(`zone ${op.id} missing`);
+          const oldW = z.w, oldH = z.h, oldX = z.x, oldY = z.y;
+          if (op.x !== undefined) z.x = snap4(op.x);
+          if (op.y !== undefined) z.y = snap4(op.y);
+          z.w = Math.max(MIN_ZONE_W, snap4(op.w));
+          z.h = Math.max(MIN_ZONE_H, snap4(op.h));
+          if (z.cutout) z.cutout = clampCutout(z.w, z.h, z.cutout) ?? undefined;
+          if (z.points && oldW > 0 && oldH > 0) {
+            const sx = z.w / oldW, sy = z.h / oldH;
+            z.points = z.points.map(([px, py]): [number, number] => [
+              snap4(z.x + (px - oldX) * sx),
+              snap4(z.y + (py - oldY) * sy),
+            ]);
+          }
           break;
         }
         case 'remove_zone': {
           const i = cur.zones.findIndex(z => z.id === op.id);
           if (i < 0) throw new Error(`zone ${op.id} missing`);
+          const removedParent = cur.zones[i].parent ?? null;
           cur.zones.splice(i, 1);
-          cur.nodes.forEach(n => { if (n.zone === op.id) n.zone = null; });
+          cur.zones.forEach(z => { if (z.parent === op.id) z.parent = removedParent; });
+          cur.nodes.forEach(n => { if (n.zone === op.id) n.zone = removedParent; });
+          cur.edges = cur.edges.filter(e => e.source !== op.id && e.target !== op.id);
           break;
         }
         case 'update_meta': {
           if (op.title !== undefined) cur.meta.title = op.title;
           if (op.subtitle !== undefined) cur.meta.subtitle = op.subtitle || undefined;
+          if (op.detail !== undefined) cur.meta.detail = op.detail;
+          if (op.legend !== undefined) cur.meta.legend = op.legend;
           break;
         }
       }
@@ -199,18 +565,39 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
       case 'add_zone': inv.push({ op: 'remove_zone', id: op.id }); break;
       case 'remove_node': {
         const n = before.nodes.find(n => n.id === op.id);
-        if (n) inv.push({ op: 'add_node', id: n.id, label: n.label, sublabel: n.sublabel, tag: n.tag, role: n.role, x: n.x, y: n.y, zone: n.zone });
-        curEdges(before, op.id).forEach(e => inv.push({ op: 'add_edge', id: e.id, source: e.source, target: e.target, label: e.label, style: e.style }));
+        if (n) inv.push({
+          op: 'add_node', id: n.id, label: n.label, sublabel: n.sublabel, tag: n.tag,
+          role: n.role, status: n.status, icon: n.icon, align: n.align,
+          x: n.x, y: n.y, w: n.w, h: n.h, zone: n.zone,
+        });
+        curEdges(before, op.id).forEach(e => inv.push({
+          op: 'add_edge', id: e.id, source: e.source, target: e.target,
+          label: e.label, style: e.style, bidirectional: e.bidirectional,
+          sourceDir: e.sourceDir, targetDir: e.targetDir,
+        }));
         break;
       }
       case 'remove_edge': {
         const e = before.edges.find(e => e.id === op.id);
-        if (e) inv.push({ op: 'add_edge', id: e.id, source: e.source, target: e.target, label: e.label, style: e.style });
+        if (e) inv.push({
+          op: 'add_edge', id: e.id, source: e.source, target: e.target,
+          label: e.label, style: e.style, bidirectional: e.bidirectional,
+          sourceDir: e.sourceDir, targetDir: e.targetDir,
+        });
         break;
       }
       case 'remove_zone': {
         const z = before.zones.find(z => z.id === op.id);
-        if (z) inv.push({ op: 'add_zone', id: z.id, label: z.label, x: z.x, y: z.y, w: z.w, h: z.h });
+        if (z) inv.push({
+          op: 'add_zone', id: z.id, label: z.label, meta: z.meta, parent: z.parent,
+          icon: z.icon, style: z.style, align: z.align, cutout: z.cutout, points: z.points,
+          x: z.x, y: z.y, w: z.w, h: z.h,
+        });
+        curEdges(before, op.id).forEach(e => inv.push({
+          op: 'add_edge', id: e.id, source: e.source, target: e.target,
+          label: e.label, style: e.style, bidirectional: e.bidirectional,
+          sourceDir: e.sourceDir, targetDir: e.targetDir,
+        }));
         break;
       }
       case 'move_node': {
@@ -218,18 +605,52 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         if (n) inv.push({ op: 'move_node', id: op.id, x: n.x, y: n.y });
         break;
       }
+      case 'resize_node': {
+        const n = before.nodes.find(n => n.id === op.id);
+        if (n) inv.push({ op: 'resize_node', id: op.id, w: n.w, h: n.h });
+        break;
+      }
       case 'update_node': {
         const n = before.nodes.find(n => n.id === op.id);
-        if (n) inv.push({ op: 'update_node', id: op.id, label: n.label, sublabel: n.sublabel, tag: n.tag, role: n.role, zone: n.zone });
+        if (n) inv.push({
+          op: 'update_node', id: op.id, label: n.label, sublabel: n.sublabel ?? '',
+          tag: n.tag ?? '', role: n.role, status: n.status ?? 'default',
+          icon: n.icon ?? '', align: n.align, w: n.w, h: n.h, zone: n.zone,
+        });
         break;
       }
       case 'update_edge': {
         const e = before.edges.find(e => e.id === op.id);
-        if (e) inv.push({ op: 'update_edge', id: op.id, label: e.label, style: e.style });
+        if (e) inv.push({
+          op: 'update_edge', id: op.id, label: e.label ?? '', style: e.style,
+          bidirectional: !!e.bidirectional, sourceDir: e.sourceDir, targetDir: e.targetDir,
+        });
+        break;
+      }
+      case 'update_zone': {
+        const z = before.zones.find(z => z.id === op.id);
+        if (z) inv.push({
+          op: 'update_zone', id: op.id, label: z.label, meta: z.meta ?? '',
+          parent: z.parent ?? null, icon: z.icon ?? '', style: z.style ?? 'default',
+          align: z.align, cutout: z.cutout ?? null, points: z.points ?? null,
+          x: z.x, y: z.y, w: z.w, h: z.h,
+        });
+        break;
+      }
+      case 'move_zone': {
+        inv.push({ op: 'move_zone', id: op.id, dx: -op.dx, dy: -op.dy });
+        break;
+      }
+      case 'resize_zone': {
+        const z = before.zones.find(z => z.id === op.id);
+        if (z) inv.push({ op: 'resize_zone', id: op.id, x: z.x, y: z.y, w: z.w, h: z.h });
         break;
       }
       case 'update_meta': {
-        inv.push({ op: 'update_meta', title: before.meta.title, subtitle: before.meta.subtitle });
+        inv.push({
+          op: 'update_meta', title: before.meta.title, subtitle: before.meta.subtitle ?? '',
+          detail: before.meta.detail, legend: before.meta.legend,
+        });
         break;
       }
     }
@@ -237,6 +658,6 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
   return inv;
 }
 
-function curEdges(before: DiagramIR, nodeId: string) {
-  return before.edges.filter(e => e.source === nodeId || e.target === nodeId);
+function curEdges(before: DiagramIR, endpointId: string) {
+  return before.edges.filter(e => e.source === endpointId || e.target === endpointId);
 }

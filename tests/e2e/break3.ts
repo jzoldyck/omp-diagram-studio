@@ -3,6 +3,15 @@ import { chromium, type Page } from 'playwright';
 import { strict as assert } from 'node:assert';
 
 const BASE = 'http://127.0.0.1:4177';
+// own scratch file so breaks start empty regardless of the default live canvas
+const SCRATCH = '/tmp/omp-break3.json';
+import { rmSync } from 'node:fs';
+rmSync(SCRATCH, { force: true });
+/** Open the FILE dropdown then click an item inside it. */
+async function fileItem(page: Page, testid: string) {
+  await page.getByTestId('file-menu-btn').click();
+  await page.getByTestId(testid).click();
+}
 
 async function newPage(browser: Awaited<ReturnType<typeof chromium['launch']>>, viewport?: { width: number; height: number }): Promise<Page> {
   const page = await browser.newPage({ viewport: viewport ?? { width: 1440, height: 900 } });
@@ -19,9 +28,8 @@ async function main(): Promise<void> {
   // layer stack starter renders + role keys + fit
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.getByTestId('starter-layer-stack').click();
     await page.waitForTimeout(300);
     await page.screenshot({ path: 'screenshots/c1-layer-stack.png' });
@@ -42,12 +50,10 @@ async function main(): Promise<void> {
   // mermaid import via file
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.waitForSelector('[data-testid="canvas-svg"]');
-    const importBtn = page.getByTestId('import-mermaid');
-    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), importBtn.click()]);
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), fileItem(page, 'import-mermaid')]);
     await chooser.setFiles({
       name: 'flow.mmd',
       mimeType: 'text/plain',
@@ -64,12 +70,10 @@ async function main(): Promise<void> {
   // excalidraw import via file
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.waitForSelector('[data-testid="canvas-svg"]');
-    const importBtn = page.getByTestId('import-excalidraw');
-    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), importBtn.click()]);
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), fileItem(page, 'import-excalidraw')]);
     await chooser.setFiles({
       name: 'sketch.excalidraw',
       mimeType: 'application/json',
@@ -91,13 +95,12 @@ async function main(): Promise<void> {
   // exported HTML opens standalone and renders the SVG (via file:// with fonts failing offline is ok)
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.getByTestId('starter-auth-architecture').click();
     await page.waitForTimeout(300);
     const download = page.waitForEvent('download');
-    await page.getByTestId('export-html').click();
+    await fileItem(page, 'export-html');
     const dl = await download;
     await dl.saveAs('screenshots/c4-export.html');
     await page.goto(`file://${process.cwd()}/screenshots/c4-export.html`);
@@ -113,13 +116,12 @@ async function main(): Promise<void> {
   // exported SVG opens standalone
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.getByTestId('starter-auth-architecture').click();
     await page.waitForTimeout(300);
     const download = page.waitForEvent('download');
-    await page.getByTestId('export-svg').click();
+    await fileItem(page, 'export-svg');
     const dl = await download;
     await dl.saveAs('screenshots/c5-export.svg');
     await page.goto(`file://${process.cwd()}/screenshots/c5-export.svg`);

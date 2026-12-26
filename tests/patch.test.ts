@@ -38,11 +38,12 @@ describe('applyOps', () => {
     expect(r.ir.nodes.length).toBe(1);
   });
 
-  it('caps zones at 3', () => {
-    const ops: GraphOp[] = [1, 2, 3, 4].map(i => ({ op: 'add_zone', id: `z${i}`, label: `Z${i}`, x: i * 100, y: 0, w: 80, h: 80 }));
+  it('caps zones at MAX_ZONES (32) and warns past 3 in balanced budget', () => {
+    const ops: GraphOp[] = Array.from({ length: 33 }, (_, i) => ({ op: 'add_zone', id: `z${i + 1}`, label: `Z${i + 1}`, x: i * 16, y: 0, w: 120, h: 80 }));
     const r = applyOps(emptyIR(), ops);
-    expect(r.ir.zones.length).toBe(3);
+    expect(r.ir.zones.length).toBe(32);
     expect(r.rejected.length).toBe(1);
+    expect(budgetWarnings(r.ir).some(w => w.includes('zones'))).toBe(true);
   });
 
   it('snaps all coordinates to the 4px grid', () => {

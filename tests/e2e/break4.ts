@@ -4,6 +4,10 @@ import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 
 const BASE = 'http://127.0.0.1:4177';
+// own scratch file so breaks start empty regardless of the default live canvas
+const SCRATCH = '/tmp/omp-break4.json';
+import { rmSync } from 'node:fs';
+rmSync(SCRATCH, { force: true });
 
 async function newPage(browser: Awaited<ReturnType<typeof chromium['launch']>>, viewport?: { width: number; height: number }): Promise<Page> {
   const page = await browser.newPage({ viewport: viewport ?? { width: 1440, height: 900 } });
@@ -20,12 +24,12 @@ async function main(): Promise<void> {
   // PNG export: download, verify PNG signature + non-trivial size
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.getByTestId('starter-auth-architecture').click();
     await page.waitForTimeout(400);
     const download = page.waitForEvent('download', { timeout: 20_000 });
+    await page.getByTestId('file-menu-btn').click();
     await page.getByTestId('export-png').click();
     const dl = await download;
     await dl.saveAs('screenshots/d1-export.png');
@@ -38,15 +42,15 @@ async function main(): Promise<void> {
   // dark skin export html
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.getByTestId('starter-auth-architecture').click();
     await page.waitForTimeout(300);
     await page.getByTestId('skin-btn').click();
     await page.waitForTimeout(300);
     await page.screenshot({ path: 'screenshots/d2-dark.png' });
     const download = page.waitForEvent('download', { timeout: 20_000 });
+    await page.getByTestId('file-menu-btn').click();
     await page.getByTestId('export-html').click();
     const dl = await download;
     await dl.saveAs('screenshots/d2-dark-export.html');
@@ -59,9 +63,8 @@ async function main(): Promise<void> {
   // DOM/memory sanity: 100 ops churn, node count stable, no detached listeners growth
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.waitForSelector('[data-testid="canvas-svg"]');
     for (let i = 0; i < 12; i++) {
       await page.mouse.click(200 + (i % 4) * 220, 500 + Math.floor(i / 4) * 110);
@@ -80,9 +83,8 @@ async function main(): Promise<void> {
   // keyboard completeness: palette open via ⌘K, Escape closes, fit via F, tidy via T
   {
     const page = await newPage(browser);
-    await page.goto(BASE);
-    await page.evaluate(() => localStorage.removeItem('omp-diagram-studio:ir'));
-    await page.reload();
+    rmSync(SCRATCH, { force: true }); // autosave from earlier blocks must not leak into this one
+    await page.goto(`${BASE}?file=${encodeURIComponent(SCRATCH)}`);
     await page.getByTestId('starter-auth-architecture').click();
     await page.waitForTimeout(200);
     await page.keyboard.press('Control+k');

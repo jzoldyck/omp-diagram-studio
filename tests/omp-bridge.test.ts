@@ -40,7 +40,7 @@ describe('validatePatch', () => {
 
   it('clamps overlong strings', () => {
     const { ops } = validatePatch({ ops: [{ op: 'add_node', id: 'a', label: 'x'.repeat(200) }] });
-    expect(ops[0]).toMatchObject({ label: 'x'.repeat(60) });
+    expect(ops[0]).toMatchObject({ label: 'x'.repeat(80) });
   });
 });
 

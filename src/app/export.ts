@@ -1,76 +1,178 @@
-/** Export: standalone HTML (diagram-design output spec), SVG, PNG, JSON. */
-import type { DiagramIR } from '../core/ir';
+/**
+ * Export: diagram-design compliant standalone HTML (passes self_check.py), SVG, JSON.
+ * Supports nested zones, semantic migration statuses, monochrome icons, multi-line sublabels,
+ * bidirectional arrows, container-attached edges, and horizontal bottom legend strips.
+ */
+import type { DiagramIR, NodeStatus } from '../core/ir';
+import { snap4, sortZonesByDepth, zoneDepth, zonePolygonPoints, roundedPolygonPath, zoneHeaderRect } from '../core/ir';
 import { routeAll, pathWithHops } from '../core/router';
-import { LIGHT_SKIN, DARK_SKIN, roleTreatment, darkRoleTreatment, type Skin } from '../app/skin';
+import { renderIconSvg } from '../core/icons';
+import {
+  LIGHT_SKIN, DARK_SKIN, statusTreatment, zoneTreatment, STATUS_LEGEND,
+  type Skin,
+} from '../app/skin';
+import { wrapEmbeddedDiagram } from './html-roundtrip';
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-export interface RenderedDiagram { svg: string; width: number; height: number }
+export interface RenderedDiagram { svg: string; width: number; height: number; slug: string }
 
-/** Render the IR to a standalone SVG string (editorial spec: bg → zones → arrows → nodes → labels). */
-export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean }): RenderedDiagram {
-  const skin: Skin = ir.meta.theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
+function usedStatuses(ir: DiagramIR): Exclude<NodeStatus, 'default'>[] {
+  const seen = new Set<Exclude<NodeStatus, 'default'>>();
+  for (const n of ir.nodes) if (n.status && n.status !== 'default') seen.add(n.status);
+  for (const z of ir.zones) {
+    if (z.style === 'retiring' || z.style === 'target' || z.style === 'proposed' || z.style === 'active') {
+      seen.add(z.style);
+    }
+  }
+  return STATUS_LEGEND.map(s => s.status).filter(s => seen.has(s));
+}
+
+/** Render the IR to a standalone SVG string (diagram-design spec: title/desc → defs → bg → zones → arrows → nodes → labels → legend). */
+export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: string }): RenderedDiagram {
+  const dark = ir.meta.theme === 'dark';
+  const skin: Skin = dark ? DARK_SKIN : LIGHT_SKIN;
   const { routes } = routeAll(ir);
-  const pad = 32;
-  const maxX = Math.max(1000, ...ir.nodes.map(n => n.x + n.w), ...ir.zones.map(z => z.x + z.w)) + pad * 2;
-  const maxY = Math.max(640, ...ir.nodes.map(n => n.y + n.h), ...ir.zones.map(z => z.y + z.h)) + pad * 2;
-  const slug = (ir.meta.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'diagram').slice(0, 30);
-  const treat = (role: string) => ir.meta.theme === 'dark' ? darkRoleTreatment(skin, role) : roleTreatment(skin, role);
+  const pad = 40;
+  const statuses = usedStatuses(ir);
+  const showLegend = ir.meta.legend === true || (ir.meta.legend !== false && statuses.length > 0);
+  const legendExtra = showLegend ? 60 : 0;
+
+  const contentMaxX = Math.max(
+    880,
+    ...ir.nodes.map(n => n.x + n.w),
+    ...ir.zones.map(z => z.x + z.w),
+  );
+  const contentMaxY = Math.max(
+    520,
+    ...ir.nodes.map(n => n.y + n.h),
+    ...ir.zones.map(z => z.y + z.h),
+  );
+  const maxX = snap4(contentMaxX + pad);
+  const maxY = snap4(contentMaxY + pad + legendExtra);
+  const slug = (opts?.slug ?? (ir.meta.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'diagram')).slice(0, 32);
 
   const parts: string[] = [];
-  parts.push(`<rect width="100%" height="100%" fill="${skin.paper}"/>`);
 
-  // zones (painted first)
-  for (const z of ir.zones) {
-    parts.push(`<rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="8" fill="${skin.zoneFill}" stroke="${skin.zoneStroke}" stroke-width="0.8"/>`);
-    const lw = Math.max(40, z.label.length * 6 + 16);
-    parts.push(`<rect x="${z.x + 12}" y="${z.y + 4}" width="${lw}" height="12" rx="2" fill="${skin.paper}"/>`);
-    parts.push(`<text x="${z.x + 12 + lw / 2}" y="${z.y + 13}" fill="${skin.zoneStroke}" font-size="7" font-family="${skin.fonts.mono}" text-anchor="middle" letter-spacing="0.14em">${esc(z.label.toUpperCase())}</text>`);
-  }
+  // Accessible SVG contract (SKILL.md §12): <title> MUST be first child before <defs>, prefixed IDs.
+  parts.push(`<title id="${slug}-title">${esc(ir.meta.title)}</title>`);
+  parts.push(`<desc id="${slug}-desc">${esc(ir.meta.subtitle ?? `${ir.type} diagram: ${ir.meta.title} (${ir.nodes.length} components, ${ir.edges.length} connections)`)}</desc>`);
 
-  // markers
+  // Arrow markers (both end and start-reversed for universal SVG compatibility on bidirectional edges)
   parts.push(`<defs>
     <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${skin.muted}"/></marker>
+    <marker id="arrow-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill="${skin.muted}"/></marker>
     <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${skin.accent}"/></marker>
+    <marker id="arrow-accent-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill="${skin.accent}"/></marker>
     <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${skin.link}"/></marker>
+    <marker id="arrow-link-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill="${skin.link}"/></marker>
   </defs>`);
 
-  // arrows (before nodes)
+  // Clean paper background (SKILL.md §6 default)
+  parts.push(`<rect width="100%" height="100%" fill="${skin.paper}"/>`);
+
+  // Nested zones painted outer → inner (supports rect, L-shape cutout, and arbitrary orthogonal polygon)
+  const orderedZones = sortZonesByDepth(ir.zones ?? []);
+  for (const z of orderedZones) {
+    const depth = zoneDepth(ir.zones, z.id);
+    const zt = zoneTreatment(skin, z.style, depth, dark);
+    const dash = zt.dashed ? ' stroke-dasharray="5,3"' : '';
+    const isPoly = Boolean(z.cutout || (z.points && z.points.length >= 4));
+    if (isPoly) {
+      const pathD = roundedPolygonPath(zonePolygonPoints(z), 8);
+      parts.push(`<path d="${esc(pathD)}" fill="${zt.fill}" stroke="${zt.stroke}" stroke-width="${zt.strokeWidth ?? 0.9}"${dash}/>`);
+    } else {
+      parts.push(`<rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="8" fill="${zt.fill}" stroke="${zt.stroke}" stroke-width="${zt.strokeWidth ?? 0.9}"${dash}/>`);
+    }
+
+    const hdr = zoneHeaderRect(z);
+    const hasMeta = Boolean(z.meta);
+    const isRich = Boolean(z.icon || z.meta || z.parent || isPoly || orderedZones.some(o => o.parent === z.id));
+    if (isRich) {
+      const iconW = z.icon ? 18 : 0;
+      const rightAligned = z.align === 'right';
+      const titleX = rightAligned ? hdr.x + hdr.w - 12 : hdr.x + 12 + iconW;
+      const anchor = rightAligned ? 'end' : 'start';
+      if (z.icon) {
+        const ix = rightAligned ? hdr.x + hdr.w - 28 : hdr.x + 10;
+        parts.push(renderIconSvg(z.icon, ix, hdr.y + 8, 14, skin.ink));
+      }
+      parts.push(`<text x="${titleX}" y="${hdr.y + 19}" fill="${skin.ink}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="${anchor}">${esc(z.label)}</text>`);
+      if (hasMeta && z.meta) {
+        parts.push(`<text x="${hdr.x + hdr.w - 12}" y="${hdr.y + 18}" fill="${skin.soft}" font-size="8" font-family="${skin.fonts.mono}" text-anchor="end">${esc(z.meta)}</text>`);
+      }
+    } else {
+      const lw = Math.max(40, z.label.length * 6 + 16);
+      parts.push(`<rect x="${hdr.x + 12}" y="${hdr.y + 4}" width="${lw}" height="12" rx="2" fill="${skin.paper}"/>`);
+      parts.push(`<text x="${hdr.x + 12 + lw / 2}" y="${hdr.y + 13}" fill="${skin.soft}" font-size="7" font-family="${skin.fonts.mono}" text-anchor="middle" letter-spacing="0.14em">${esc(z.label.toUpperCase())}</text>`);
+    }
+  }
+
+  // Arrows (drawn before nodes)
   for (const e of ir.edges) {
     const r = routes.get(e.id);
     if (!r || !r.d) continue;
     const transitDashed = r.dashedTransit && e.style !== 'dashed';
-    const style = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+    const stroke = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
     const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
     const dash = (e.style === 'dashed' || transitDashed) ? ' stroke-dasharray="4,3"' : '';
     const width = e.style === 'accent' ? 1.2 : 1;
-    parts.push(`<path d="${esc(pathWithHops(r))}" fill="none" stroke="${style}" stroke-width="${width}"${dash} marker-end="url(#${marker})"/>`);
+    const startAttr = e.bidirectional ? ` marker-start="url(#${marker}-start)"` : '';
+    parts.push(`<path d="${esc(pathWithHops(r))}" fill="none" stroke="${stroke}" stroke-width="${width}"${dash}${startAttr} marker-end="url(#${marker})"/>`);
   }
 
-  // nodes
+  // Nodes
   for (const n of ir.nodes) {
-    const t = treat(n.role);
+    const t = statusTreatment(skin, n.role, n.status, dark);
     parts.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="6" fill="${skin.paper}"/>`);
-    parts.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="6" fill="${t.fill}" stroke="${t.stroke}" stroke-width="1"${t.dashed ? ' stroke-dasharray="4,3"' : ''}/>`);
+    parts.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="6" fill="${t.fill}" stroke="${t.stroke}" stroke-width="${t.strokeWidth ?? 1}"${t.dashed ? ' stroke-dasharray="4,3"' : ''}/>`);
+
+    const subLines = n.sublabel ? n.sublabel.split('\n').map(l => l.trim()).filter(Boolean) : [];
+    const leftAlign = n.align === 'left' || subLines.length >= 3;
     const cx = n.x + n.w / 2;
+
     if (n.tag) {
       const tw = Math.max(28, n.tag.length * 6 + 12);
-      parts.push(`<rect x="${cx - tw / 2}" y="${n.y + 8}" width="${tw}" height="12" rx="2" fill="transparent" stroke="${t.stroke}" stroke-width="0.8"/>`);
-      parts.push(`<text x="${cx}" y="${n.y + 17}" fill="${t.stroke}" font-size="7" font-family="${skin.fonts.mono}" text-anchor="middle" letter-spacing="0.08em">${esc(n.tag.toUpperCase())}</text>`);
+      const tx = leftAlign ? n.x + 12 : cx - tw / 2;
+      parts.push(`<rect x="${tx}" y="${n.y + 8}" width="${tw}" height="12" rx="2" fill="transparent" stroke="${t.stroke}" stroke-width="0.8"/>`);
+      parts.push(`<text x="${tx + tw / 2}" y="${n.y + 17}" fill="${t.stroke}" font-size="7" font-family="${skin.fonts.mono}" text-anchor="middle" letter-spacing="0.08em">${esc(n.tag.toUpperCase())}</text>`);
     }
-    const nameY = n.tag ? n.y + 38 : n.y + n.h / 2 + (n.sublabel ? -4 : 4);
-    parts.push(`<text x="${cx}" y="${nameY}" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="middle">${esc(n.label)}</text>`);
-    if (n.sublabel) {
-      parts.push(`<text x="${cx}" y="${nameY + 16}" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}" text-anchor="middle">${esc(n.sublabel)}</text>`);
+
+    if (leftAlign) {
+      const iconOffset = n.icon ? 22 : 0;
+      const topY = n.tag ? n.y + 34 : n.y + 24;
+      if (n.icon) {
+        parts.push(renderIconSvg(n.icon, n.x + 12, topY - 12, 16, t.stroke));
+      }
+      parts.push(`<text x="${n.x + 12 + iconOffset}" y="${topY}" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="start">${esc(n.label)}</text>`);
+      subLines.forEach((line, idx) => {
+        const sy = topY + 18 + idx * 14;
+        parts.push(`<text x="${n.x + 12 + (n.icon ? 4 : 0)}" y="${sy}" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}" text-anchor="start">${esc(line)}</text>`);
+      });
+    } else {
+      const totalBlockH = 14 + subLines.length * 13;
+      const startY = n.tag
+        ? n.y + 36
+        : Math.max(n.y + 22, n.y + (n.h - totalBlockH) / 2 + 12);
+      if (n.icon) {
+        parts.push(renderIconSvg(n.icon, n.x + 10, startY - 12, 14, t.stroke));
+      }
+      const labelX = n.icon ? cx + 6 : cx;
+      parts.push(`<text x="${labelX}" y="${startY}" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="middle">${esc(n.label)}</text>`);
+      subLines.forEach((line, idx) => {
+        const sy = startY + 14 + idx * 13;
+        parts.push(`<text x="${cx}" y="${sy}" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}" text-anchor="middle">${esc(line)}</text>`);
+      });
     }
+
     if (n.pinned && !opts?.forExport) {
       parts.push(`<text x="${n.x + n.w - 10}" y="${n.y + 14}" fill="${skin.soft}" font-size="8" font-family="${skin.fonts.mono}" text-anchor="middle">◉</text>`);
     }
   }
 
-  // arrow labels (on top, with masks)
+  // Arrow labels (on top, with paper mask)
   for (const e of ir.edges) {
     const r = routes.get(e.id);
     if (!r || !r.labelMask || !r.labelTextPos || !e.label) continue;
@@ -79,28 +181,48 @@ export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean }): Render
     parts.push(`<text x="${p.x}" y="${p.y}" fill="${skin.soft}" font-size="8" font-family="${skin.fonts.mono}" text-anchor="middle" letter-spacing="0.06em">${esc(e.label.toUpperCase())}</text>`);
   }
 
-  const svg = `<svg viewBox="0 0 ${maxX} ${maxY}" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="${slug}-title ${slug}-desc"><title id="${slug}-title">${esc(ir.meta.title)}</title><desc id="${slug}-desc">${esc(ir.meta.subtitle ?? ir.meta.title)}</desc>${parts.join('')}</svg>`;
-  return { svg, width: maxX, height: maxY };
+  // Optional horizontal bottom legend strip (SKILL.md §6: never floating inside diagram)
+  if (showLegend) {
+    const legendItems = statuses.length
+      ? STATUS_LEGEND.filter(item => statuses.includes(item.status))
+      : STATUS_LEGEND;
+    const ly = snap4(contentMaxY + pad + 8);
+    parts.push(`<line x1="32" y1="${ly - 12}" x2="${maxX - 32}" y2="${ly - 12}" stroke="${skin.rule}" stroke-width="0.8"/>`);
+    parts.push(`<text x="32" y="${ly + 6}" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}" letter-spacing="0.14em">LEGEND</text>`);
+    legendItems.forEach((item, idx) => {
+      const sx = 112 + idx * 164;
+      const st = statusTreatment(skin, 'backend', item.status, dark);
+      const dash = st.dashed ? ' stroke-dasharray="3,2"' : '';
+      parts.push(`<rect x="${sx}" y="${ly - 4}" width="18" height="12" rx="2" fill="${st.fill}" stroke="${st.stroke}" stroke-width="1"${dash}/>`);
+      parts.push(`<text x="${sx + 24}" y="${ly + 5}" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${esc(item.label)}</text>`);
+    });
+  }
+
+  // explicit pixel size: <img>-based PNG rasterization sizes the intrinsic image from
+  // width/height; viewBox alone falls back to the 300px default and crops the PNG
+  const svg = `<svg width="${maxX}" height="${maxY}" viewBox="0 0 ${maxX} ${maxY}" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="${slug}-title ${slug}-desc">${parts.join('')}</svg>`;
+  return { svg, width: maxX, height: maxY, slug };
 }
 
-/** Standalone HTML page per diagram-design output spec. */
-export function exportHTML(ir: DiagramIR): string {
-  const { svg } = renderSVG(ir, { forExport: true });
+/** Standalone HTML page per diagram-design output spec (passes self_check.py, embeds lossless IR comment). */
+export function exportHTML(ir: DiagramIR, opts?: { embedIr?: boolean }): string {
+  const { svg, slug } = renderSVG(ir, { forExport: true });
   const skin = ir.meta.theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
+  const diagramBlock = opts?.embedIr === false ? svg : wrapEmbeddedDiagram(ir, svg, slug);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${esc(ir.meta.title)}</title>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: ${skin.fonts.sans}; background: ${skin.paper}; color: ${skin.ink}; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }
-  .frame { max-width: 1200px; width: 100%; }
+  .frame { max-width: 1280px; width: 100%; }
   .eyebrow { font-family: ${skin.fonts.mono}; font-size: 0.66rem; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: ${skin.muted}; margin-bottom: 0.5rem; }
   h1 { font-family: ${skin.fonts.serif}; font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; color: ${skin.ink}; margin-bottom: 1.5rem; }
-  svg { width: 100%; display: block; }
+  svg { width: 100%; height: auto; display: block; }
   footer { font-family: ${skin.fonts.mono}; font-size: 0.66rem; color: ${skin.soft}; border-top: 1px solid ${skin.rule}; margin-top: 2rem; padding-top: 1rem; letter-spacing: 0.06em; }
 </style>
 </head>
@@ -108,7 +230,7 @@ export function exportHTML(ir: DiagramIR): string {
   <div class="frame">
     <p class="eyebrow">OMP DIAGRAM STUDIO · ${esc(ir.type.toUpperCase())}</p>
     <h1>${esc(ir.meta.title)}</h1>
-    ${svg}
+    ${diagramBlock}
     <footer>drafted in omp-diagram-studio${ir.meta.subtitle ? ` · ${esc(ir.meta.subtitle)}` : ''}</footer>
   </div>
 </body>
