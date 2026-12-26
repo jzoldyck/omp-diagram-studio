@@ -16,6 +16,17 @@
 
 Requirements: Node.js 22+ (24+ recommended). Optional: [`omp`](https://github.com/can1357/oh-my-pi) CLI for live AI co-editing (all drafting, routing, tidy, theming, and export work 100% offline without `omp`).
 
+### Option A — Install directly into `omp` (no `git clone` needed)
+
+```bash
+omp plugin marketplace add jzoldyck/omp-diagram-studio
+omp plugin install omp-diagram-studio@omp-diagram-studio
+```
+
+Then in any `omp` session, ask it to open `omp-diagram-studio` and draw/edit a diagram — `omp` will build and start the local server on-demand (`http://127.0.0.1:4177`) directly from its plugin cache and sync live via SSE.
+
+### Option B — Clone and run standalone
+
 ```bash
 git clone https://github.com/jzoldyck/omp-diagram-studio.git
 cd omp-diagram-studio
@@ -27,15 +38,6 @@ npx tsx tests/e2e/drive.spec.ts   # full E2E drive (needs the server running + p
 ```
 
 By default the server binds `127.0.0.1` only (`HOST=<private-lan-ip> ./start.sh` is supported for trusted LAN use; `0.0.0.0` is refused). It serves the built UI and these local endpoints: `/api/omp` (bridge), `/api/export` (html/svg/json/png handoff), `/api/files` (read-only directory browser), `/api/ir` + `/api/ir/patch` (server-backed Diagram IR files), `/api/events` (SSE live sync), `/api/sessions` (Orca/OMP session browser).
-
-## Install as an OMP plugin / skill
-
-Register this repository directly as an `omp` marketplace plugin so any `omp` session knows how to read, live-patch, and export diagrams in the studio:
-
-```bash
-omp plugin marketplace add jzoldyck/omp-diagram-studio
-omp plugin install omp-diagram-studio@omp-diagram-studio
-```
 
 ## Live-sync IR files (`.studio-live.json`)
 

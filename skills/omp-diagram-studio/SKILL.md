@@ -3,14 +3,14 @@ name: omp-diagram-studio
 description: Co-edit local editorial architecture, flowchart, data-flow, layer-stack, and swimlane diagrams live in omp-diagram-studio via structured JSON graph patches (/api/ir, /api/ir/patch, /api/export) while preserving human-pinned node layouts. Use when the user asks to create, update, sync, or export a diagram in omp-diagram-studio.
 license: MIT
 metadata:
-  version: "1.0"
+  version: "1.0.1"
 ---
 
 # omp-diagram-studio
 
 Co-edit diagrams live with the user inside a local **omp-diagram-studio** browser canvas without destroying their manual layout.
 
-## 1. Check the local studio server
+## 1. Check or start the local studio server (on-demand)
 
 Default URL is `http://127.0.0.1:4177` (override with `$STUDIO_URL` if the user runs on another port or LAN IP).
 
@@ -18,8 +18,22 @@ Default URL is `http://127.0.0.1:4177` (override with `$STUDIO_URL` if the user 
 curl -fsS "${STUDIO_URL:-http://127.0.0.1:4177}/api/health"
 ```
 
-- If reachable, it returns `{"ok":true,"omp":...}`.
-- If unreachable, tell the user to start the studio from their checkout (`./start.sh`) or start it if they asked you to.
+- If reachable, it returns `{"ok":true,"omp":...}` — reuse the running server.
+- If unreachable (and the user asked to open, create, or edit a diagram in the studio), start it **on-demand** directly from this plugin's root folder (two directories above this `SKILL.md`, where `package.json` and `src/server/main.ts` live):
+  - **macOS / Linux / WSL2**:
+    ```bash
+    cd "<plugin-root>"
+    [ -f dist/index.html ] || ./node_modules/.bin/vite build
+    nohup ./node_modules/.bin/tsx src/server/main.ts >/tmp/omp-diagram-studio.log 2>&1 &
+    ```
+  - **Windows (PowerShell)**:
+    ```powershell
+    Set-Location "<plugin-root>"
+    if (!(Test-Path dist/index.html)) { npm run build }
+    Start-Process -NoNewWindow npm -ArgumentList "run","serve"
+    ```
+  - Poll `GET http://127.0.0.1:4177/api/health` for a few seconds until ready, then tell the user to open `http://127.0.0.1:4177`.
+- **Stopping**: The server is on-demand only (never auto-starts on boot). When the user asks to stop/close the studio, stop only the `src/server/main.ts` process listening on port 4177.
 
 ## 2. Always read the current Diagram IR first
 
