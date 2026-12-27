@@ -16,7 +16,7 @@ import { renderSVG, exportHTML } from '../app/export';
 import { inspectHtmlDiagrams, extractIrFromHtml, patchHtmlWithDiagram } from '../app/html-roundtrip';
 import type { DiagramIR, DiagramType } from '../core/ir';
 import { emptyIR } from '../core/ir';
-import { IrStore, resolveIrFile, resolveHtmlFile, isDiagramIR } from './ir-store';
+import { IrStore, resolveIrFile, resolveHtmlFile, isDiagramIR, normalizeUserPath, isBlockedSystemPath } from './ir-store';
 import { listSessions, validSessionId } from './sessions';
 import { dispatchOrca, spawnOmpFork } from './orca-link';
 
@@ -265,10 +265,15 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, _path: strin
   }
 
   if (pathOnly === '/api/files' && req.method === 'GET') {
-    const dir = new URL(req.url ?? '', `http://${HOST}`).searchParams.get('dir') ?? ROOT;
-    // guardrail: only allow listing inside the project folder or explicit workspace subdirs of HOME-level dirs the user passes; never root
-    const abs = resolve(dir);
-    if (!isAbsolute(abs) || abs === resolve('/') || abs.split('/').length < 3) return send(res, 400, JSON.stringify({ error: 'directory not allowed' }));
+    const rawDir = new URL(req.url ?? '', `http://${HOST}`).searchParams.get('dir') ?? ROOT;
+    let abs: string;
+    try {
+      const normalized = normalizeUserPath(rawDir);
+      abs = isAbsolute(normalized) ? resolve(normalized) : resolve(ROOT, normalized);
+    } catch (e) {
+      return send(res, 400, JSON.stringify({ error: (e as Error).message }));
+    }
+    if (!isAbsolute(abs) || isBlockedSystemPath(abs)) return send(res, 400, JSON.stringify({ error: 'directory not allowed' }));
     try {
       await stat(abs);
       const entries = await listDir(abs);

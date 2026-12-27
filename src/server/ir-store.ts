@@ -4,7 +4,7 @@
  */
 import { watch, type FSWatcher } from 'node:fs';
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
-import { join, resolve, isAbsolute, basename, dirname } from 'node:path';
+import path, { basename, dirname } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { emptyIR, applyOps, type DiagramIR, type GraphOp } from '../core/ir';
@@ -28,29 +28,131 @@ export interface IrEvents {
   close: () => unknown;
 }
 
-/** Resolve a `?file=` value against ROOT/HOME//tmp; rejects /, traversal, and non-.json targets. */
-export function resolveIrFile(fileParam: string | null | undefined, root: string): string {
-  if (!fileParam || !String(fileParam).trim()) return join(root, DEFAULT_IR_FILE);
-  const raw = String(fileParam).trim();
-  if (raw.startsWith('~')) return resolve(raw.replace(/^~\/?/, homedir() + '/'));
-  const abs = isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
-  if (!abs.endsWith('.json') || abs === resolve('/')) throw new Error('file must be a .json path');
-  const under = (base: string) => abs === base || abs.startsWith(base + '/');
-  if (under(root) || under(homedir()) || under(tmpdir())) return abs;
-  throw new Error('file must live under the project folder, $HOME, or /tmp');
+export interface PathResolveOpts {
+  platform?: NodeJS.Platform;
+  home?: string;
+  tmp?: string;
+  allowedDirs?: string[];
 }
 
-/** Resolve an HTML ADR path against ROOT/HOME//tmp; rejects /, traversal, and non-.html targets. */
-export function resolveHtmlFile(fileParam: string | null | undefined, root: string): string {
+const POSIX_SYSTEM_PREFIXES = ['/etc', '/proc', '/sys', '/dev', '/boot', '/sbin', '/usr/sbin', '/var/run', '/system', '/library/keychains'];
+const WIN_SYSTEM_PREFIXES = ['\\windows', '\\program files', '\\program files (x86)', '\\programdata'];
+
+/**
+ * Normalize a user-supplied file path across Windows (PowerShell/CMD/Git Bash), macOS, and Linux/WSL:
+ * - strips surrounding quotes & decodes `file://` URLs (`file:///C:/...`, `%20`, etc.)
+ * - expands `~`, `~/...`, `~\...`
+ * - converts Git Bash `/c/workspace/...` and `/mnt/c/...` drive paths on Windows
+ */
+export function normalizeUserPath(input: string, opts?: { platform?: NodeJS.Platform; home?: string }): string {
+  const platform = opts?.platform ?? process.platform;
+  const home = opts?.home ?? homedir();
+  let raw = input.trim();
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+    raw = raw.slice(1, -1).trim();
+  }
+  if (!raw) return '';
+  if (raw.includes('\0')) throw new Error('invalid null byte in path');
+
+  // Decode file:// URLs (e.g. file:///C:/workspace/Architecture%20Design.html or file:///Users/...)
+  if (/^file:\/\//i.test(raw)) {
+    raw = raw.replace(/^file:\/\/localhost/i, '').replace(/^file:\/\//i, '');
+    try { raw = decodeURIComponent(raw); } catch { /* keep raw if malformed % */ }
+    // On Windows, file:///C:/... leaves a leading slash before drive letter
+    if (/^\/[a-zA-Z]:[\\/]/.test(raw)) raw = raw.slice(1);
+  }
+
+  // Expand home tilde (~, ~/..., ~\...)
+  if (raw === '~') return home;
+  if (/^~[\\/]/.test(raw)) {
+    const rest = raw.slice(2);
+    const sep = platform === 'win32' ? '\\' : '/';
+    return home.replace(/[\\/]+$/, '') + sep + rest;
+  }
+
+  if (platform === 'win32') {
+    // Git Bash / MSYS2 drive path: /c/workspace/foo.html -> C:\workspace\foo.html
+    const msys = /^\/([a-zA-Z])(?:\/(.*))?$/.exec(raw);
+    if (msys) {
+      raw = `${msys[1].toUpperCase()}:/${msys[2] ?? ''}`;
+    } else {
+      // WSL-style /mnt/c/... pasted on Windows -> C:/...
+      const wsl = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/i.exec(raw);
+      if (wsl) raw = `${wsl[1].toUpperCase()}:/${wsl[2] ?? ''}`;
+    }
+  }
+  return raw;
+}
+
+/** True when `target` is inside (or equal to) `base`, using OS-native path semantics (case-insensitive on win32). */
+export function isPathUnder(target: string, base: string, platform: NodeJS.Platform = process.platform): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const a = p.resolve(target);
+  const b = p.resolve(base);
+  if (platform === 'win32') {
+    const rel = p.relative(b.toLowerCase(), a.toLowerCase());
+    return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
+  }
+  const rel = p.relative(b, a);
+  return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
+}
+
+/** True when a resolved absolute path points to root or an OS-sensitive system directory. */
+export function isBlockedSystemPath(absPath: string, platform: NodeJS.Platform = process.platform): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const norm = p.resolve(absPath);
+  const rootDir = p.parse(norm).root;
+  if (!norm || norm === rootDir) return true;
+  if (platform === 'win32') {
+    const withoutDrive = norm.replace(/^[a-zA-Z]:/, '').toLowerCase();
+    return WIN_SYSTEM_PREFIXES.some(pref => withoutDrive === pref || withoutDrive.startsWith(pref + '\\'));
+  }
+  const lower = norm.toLowerCase();
+  return POSIX_SYSTEM_PREFIXES.some(pref => lower === pref || lower.startsWith(pref + '/'));
+}
+
+function resolveSafeFile(
+  fileParam: string,
+  root: string,
+  extRe: RegExp,
+  extLabel: string,
+  opts?: PathResolveOpts,
+): string {
+  const platform = opts?.platform ?? process.platform;
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const home = opts?.home ?? homedir();
+  const tmp = opts?.tmp ?? tmpdir();
+  const normalized = normalizeUserPath(fileParam, { platform, home });
+  const abs = p.isAbsolute(normalized) ? p.resolve(normalized) : p.resolve(root, normalized);
+  if (!extRe.test(abs)) throw new Error(`file must be a ${extLabel} path`);
+  if (isBlockedSystemPath(abs, platform)) throw new Error('system directory path not allowed');
+
+  // Optional strict allowlist via STUDIO_ALLOWED_DIRS (or explicit opts.allowedDirs)
+  const envDirs = process.env.STUDIO_ALLOWED_DIRS
+    ? process.env.STUDIO_ALLOWED_DIRS.split(platform === 'win32' ? ';' : ':').map(s => s.trim()).filter(Boolean)
+    : undefined;
+  const strictAllowed = opts?.allowedDirs ?? envDirs;
+  if (strictAllowed && strictAllowed.length > 0) {
+    const bases = [root, home, tmp, ...(platform === 'darwin' ? ['/tmp', '/private/tmp'] : platform === 'linux' ? ['/tmp'] : []), ...strictAllowed];
+    if (!bases.some(b => isPathUnder(abs, b, platform))) {
+      throw new Error('file must live under an allowed workspace directory');
+    }
+  }
+  return abs;
+}
+
+/** Resolve a `?file=` value across Windows/Git Bash/macOS/Linux; enforces .json extension and blocks system dirs. */
+export function resolveIrFile(fileParam: string | null | undefined, root: string, opts?: PathResolveOpts): string {
+  const platform = opts?.platform ?? process.platform;
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  if (!fileParam || !String(fileParam).trim()) return p.join(root, DEFAULT_IR_FILE);
+  return resolveSafeFile(String(fileParam), root, /\.json$/i, '.json', opts);
+}
+
+/** Resolve an HTML ADR path across Windows/Git Bash/macOS/Linux; enforces .html/.htm extension and blocks system dirs. */
+export function resolveHtmlFile(fileParam: string | null | undefined, root: string, opts?: PathResolveOpts): string {
   if (!fileParam || !String(fileParam).trim()) throw new Error('html path required');
-  const raw = String(fileParam).trim();
-  const abs = raw.startsWith('~')
-    ? resolve(raw.replace(/^~\/?/, homedir() + '/'))
-    : isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
-  if ((!/\.html?$/i.test(abs)) || abs === resolve('/')) throw new Error('file must be an .html path');
-  const under = (base: string) => abs === base || abs.startsWith(base + '/');
-  if (under(root) || under(homedir()) || under(tmpdir())) return abs;
-  throw new Error('file must live under the project folder, $HOME, or /tmp');
+  return resolveSafeFile(String(fileParam), root, /\.html?$/i, '.html', opts);
 }
 
 /** True when an object plausibly validates as a v1 DiagramIR. */

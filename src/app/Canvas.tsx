@@ -13,6 +13,10 @@ import {
 } from '../core/ir';
 export { textWidthBudget };
 import { routeAll, pathWithHops, computeAttachPoints } from '../core/router';
+import {
+  DEFAULT_GRID, computeSnapMove, computeSnapResize, finalizeNodeDrop,
+  type GridSize, type SnapGuide,
+} from '../core/snap';
 import { ICONS } from '../core/icons';
 import { LIGHT_SKIN, DARK_SKIN, statusTreatment, zoneTreatment } from './skin';
 import { STARTERS } from './starters';
@@ -40,32 +44,11 @@ interface DragState {
   origW: number; origH: number;
   handle?: ResizeHandle;
   elbowCorner?: ZoneCutoutCorner;
+  altKey?: boolean;
   moved: boolean;
 }
 
 interface ConnState { from: string; x: number; y: number }
-
-function applyResizeRect(
-  origX: number, origY: number, origW: number, origH: number,
-  dx: number, dy: number, handle: ResizeHandle, minW: number, minH: number,
-): { x: number; y: number; w: number; h: number } {
-  let x = origX, y = origY, w = origW, h = origH;
-  if (handle.includes('e')) {
-    w = Math.max(minW, snap4(origW + dx));
-  }
-  if (handle.includes('w')) {
-    w = Math.max(minW, snap4(origW - dx));
-    x = snap4(origX + origW - w);
-  }
-  if (handle.includes('s')) {
-    h = Math.max(minH, snap4(origH + dy));
-  }
-  if (handle.includes('n')) {
-    h = Math.max(minH, snap4(origH - dy));
-    y = snap4(origY + origH - h);
-  }
-  return { x, y, w, h };
-}
 
 function ResizeHandles({
   id, x, y, w, h, color, paper, onStart,
@@ -152,6 +135,8 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
   const [drag, setDrag] = useState<DragState | null>(null);
   const [conn, setConn] = useState<ConnState | null>(null);
   const [view, setView] = useState({ x: 0, y: 0, z: 1 });
+  const [gridSize, setGridSize] = useState<GridSize>(DEFAULT_GRID);
+  const [showDots, setShowDots] = useState(false);
   const [panMode, setPanMode] = useState(false);
   const [spacePan, setSpacePan] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
@@ -191,59 +176,100 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
     setView(v => ({ ...v, z: 1 }));
   }, []);
 
-  // Live provisional IR during drag or resize so orthogonal routes reshape in real time
-  const liveIR = useMemo<DiagramIR>(() => {
-    if (!drag || !drag.moved) return ir;
-    const dx = snap4(drag.curX - drag.startX);
-    const dy = snap4(drag.curY - drag.startY);
+  const cycleGrid = useCallback(() => {
+    setGridSize(g => (g === 16 ? 8 : g === 8 ? 4 : 16));
+  }, []);
+
+  // Live provisional IR + magnetic alignment guides during drag or resize
+  const { liveIR, guides } = useMemo<{ liveIR: DiagramIR; guides: SnapGuide[] }>(() => {
+    if (!drag || !drag.moved) return { liveIR: ir, guides: [] };
+    const dx = drag.curX - drag.startX;
+    const dy = drag.curY - drag.startY;
     if (drag.kind === 'node') {
-      return { ...ir, nodes: ir.nodes.map(n => n.id === drag.id ? { ...n, x: snap4(n.x + dx), y: snap4(n.y + dy) } : n) };
+      const node = ir.nodes.find(n => n.id === drag.id);
+      if (!node) return { liveIR: ir, guides: [] };
+      const snapped = computeSnapMove({
+        ir, kind: 'node', id: node.id,
+        rawX: node.x + dx, rawY: node.y + dy, w: node.w, h: node.h,
+        gridSize, altBypass: Boolean(drag.altKey),
+      });
+      return {
+        liveIR: { ...ir, nodes: ir.nodes.map(n => n.id === drag.id ? { ...n, x: snapped.x, y: snapped.y } : n) },
+        guides: snapped.guides,
+      };
     }
     if (drag.kind === 'resize-node') {
-      const next = applyResizeRect(drag.origX, drag.origY, drag.origW, drag.origH, dx, dy, drag.handle ?? 'se', MIN_NODE_W, MIN_NODE_H);
+      const next = computeSnapResize({
+        ir, kind: 'node', id: drag.id,
+        origX: drag.origX, origY: drag.origY, origW: drag.origW, origH: drag.origH,
+        dx, dy, handle: drag.handle ?? 'se', minW: MIN_NODE_W, minH: MIN_NODE_H,
+        gridSize, altBypass: Boolean(drag.altKey),
+      });
       return {
-        ...ir,
-        nodes: ir.nodes.map(n => n.id === drag.id ? { ...n, ...next } : n),
+        liveIR: { ...ir, nodes: ir.nodes.map(n => n.id === drag.id ? { ...n, x: next.x, y: next.y, w: next.w, h: next.h } : n) },
+        guides: next.guides,
       };
     }
     if (drag.kind === 'zone') {
       const root = ir.zones.find(z => z.id === drag.id);
-      if (!root) return ir;
+      if (!root) return { liveIR: ir, guides: [] };
+      const snapped = computeSnapMove({
+        ir, kind: 'zone', id: root.id,
+        rawX: root.x + dx, rawY: root.y + dy, w: root.w, h: root.h,
+        gridSize, altBypass: Boolean(drag.altKey),
+      });
+      const sdx = snapped.x - root.x;
+      const sdy = snapped.y - root.y;
       const desc = descendantZoneIds(ir.zones, root.id);
       return {
-        ...ir,
-        zones: ir.zones.map(z => desc.has(z.id) ? { ...z, x: snap4(z.x + dx), y: snap4(z.y + dy) } : z),
-        nodes: ir.nodes.map(n => ((n.zone && desc.has(n.zone)) || isNodeInZone(n, root))
-          ? { ...n, x: snap4(n.x + dx), y: snap4(n.y + dy) }
-          : n),
+        liveIR: {
+          ...ir,
+          zones: ir.zones.map(z => desc.has(z.id) ? { ...z, x: snap4(z.x + sdx), y: snap4(z.y + sdy) } : z),
+          nodes: ir.nodes.map(n => ((n.zone && desc.has(n.zone)) || isNodeInZone(n, root))
+            ? { ...n, x: snap4(n.x + sdx), y: snap4(n.y + sdy) }
+            : n),
+        },
+        guides: snapped.guides,
       };
     }
     if (drag.kind === 'resize-zone') {
-      const next = applyResizeRect(drag.origX, drag.origY, drag.origW, drag.origH, dx, dy, drag.handle ?? 'se', MIN_ZONE_W, MIN_ZONE_H);
+      const next = computeSnapResize({
+        ir, kind: 'zone', id: drag.id,
+        origX: drag.origX, origY: drag.origY, origW: drag.origW, origH: drag.origH,
+        dx, dy, handle: drag.handle ?? 'se', minW: MIN_ZONE_W, minH: MIN_ZONE_H,
+        gridSize, altBypass: Boolean(drag.altKey),
+      });
       return {
-        ...ir,
-        zones: ir.zones.map(z => z.id === drag.id
-          ? {
-              ...z,
-              ...next,
-              cutout: z.cutout ? (clampCutout(next.w, next.h, z.cutout) ?? undefined) : undefined,
-            }
-          : z),
+        liveIR: {
+          ...ir,
+          zones: ir.zones.map(z => z.id === drag.id
+            ? {
+                ...z,
+                x: next.x, y: next.y, w: next.w, h: next.h,
+                cutout: z.cutout ? (clampCutout(next.w, next.h, z.cutout) ?? undefined) : undefined,
+              }
+            : z),
+        },
+        guides: next.guides,
       };
     }
     if (drag.kind === 'zone-elbow' && drag.elbowCorner) {
+      const sdx = snap4(dx), sdy = snap4(dy);
       const corner = drag.elbowCorner;
-      const nw = corner === 'top-left' || corner === 'bottom-left' ? drag.origW + dx : drag.origW - dx;
-      const nh = corner === 'top-left' || corner === 'top-right' ? drag.origH + dy : drag.origH - dy;
+      const nw = corner === 'top-left' || corner === 'bottom-left' ? drag.origW + sdx : drag.origW - sdx;
+      const nh = corner === 'top-left' || corner === 'top-right' ? drag.origH + sdy : drag.origH - sdy;
       return {
-        ...ir,
-        zones: ir.zones.map(z => z.id === drag.id
-          ? { ...z, cutout: clampCutout(z.w, z.h, { corner, w: nw, h: nh }) ?? z.cutout }
-          : z),
+        liveIR: {
+          ...ir,
+          zones: ir.zones.map(z => z.id === drag.id
+            ? { ...z, cutout: clampCutout(z.w, z.h, { corner, w: nw, h: nh }) ?? z.cutout }
+            : z),
+        },
+        guides: [],
       };
     }
-    return ir;
-  }, [ir, drag]);
+    return { liveIR: ir, guides: [] };
+  }, [ir, drag, gridSize]);
 
   const { routes } = useMemo(() => routeAll(liveIR), [liveIR]);
   const attach = useMemo(() => computeAttachPoints(liveIR), [liveIR]);
@@ -328,7 +354,7 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
     if (drag) {
       const p = toCanvas(e.clientX, e.clientY);
       const moved = drag.moved || Math.hypot(p.x - drag.startX, p.y - drag.startY) > 2;
-      setDrag({ ...drag, curX: p.x, curY: p.y, moved });
+      setDrag({ ...drag, curX: p.x, curY: p.y, altKey: e.altKey, moved });
     } else if (conn) {
       const p = toCanvas(e.clientX, e.clientY);
       setConn({ ...conn, x: p.x, y: p.y });
@@ -337,45 +363,61 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
 
   const endDrag = useCallback(() => {
     if (drag && drag.moved) {
-      const dx = snap4(drag.curX - drag.startX);
-      const dy = snap4(drag.curY - drag.startY);
+      const dx = drag.curX - drag.startX;
+      const dy = drag.curY - drag.startY;
       if (drag.kind === 'node') {
         const node = ir.nodes.find(n => n.id === drag.id);
         if (node) {
-          let x = snap4(node.x + dx), y = snap4(node.y + dy);
-          const overlaps = (tx: number, ty: number) => ir.nodes.some(n =>
-            n.id !== node.id && tx < n.x + n.w + 8 && tx + node.w + 8 > n.x && ty < n.y + n.h + 8 && ty + node.h + 8 > n.y);
-          if (overlaps(x, y)) {
-            for (let k = 1; k <= 60; k++) {
-              const tryX = snap4(node.x + dx + k * 16);
-              if (!overlaps(tryX, y)) { x = tryX; break; }
-              const tryY2 = snap4(node.y + dy + k * 16);
-              if (!overlaps(x, tryY2)) { y = tryY2; break; }
-            }
-          }
-          onChange([{ op: 'move_node', id: node.id, x, y }]);
+          const snapped = computeSnapMove({
+            ir, kind: 'node', id: node.id,
+            rawX: node.x + dx, rawY: node.y + dy, w: node.w, h: node.h,
+            gridSize, altBypass: Boolean(drag.altKey),
+          });
+          const drop = finalizeNodeDrop(ir, node, snapped.x, snapped.y, gridSize);
+          onChange(drop.ops);
         }
       } else if (drag.kind === 'resize-node') {
-        const next = applyResizeRect(drag.origX, drag.origY, drag.origW, drag.origH, dx, dy, drag.handle ?? 'se', MIN_NODE_W, MIN_NODE_H);
+        const next = computeSnapResize({
+          ir, kind: 'node', id: drag.id,
+          origX: drag.origX, origY: drag.origY, origW: drag.origW, origH: drag.origH,
+          dx, dy, handle: drag.handle ?? 'se', minW: MIN_NODE_W, minH: MIN_NODE_H,
+          gridSize, altBypass: Boolean(drag.altKey),
+        });
         onChange([{ op: 'resize_node', id: drag.id, x: next.x, y: next.y, w: next.w, h: next.h }]);
-      } else if (drag.kind === 'zone' && (dx !== 0 || dy !== 0)) {
-        onChange([{ op: 'move_zone', id: drag.id, dx, dy }]);
+      } else if (drag.kind === 'zone') {
+        const root = ir.zones.find(z => z.id === drag.id);
+        if (root) {
+          const snapped = computeSnapMove({
+            ir, kind: 'zone', id: root.id,
+            rawX: root.x + dx, rawY: root.y + dy, w: root.w, h: root.h,
+            gridSize, altBypass: Boolean(drag.altKey),
+          });
+          const sdx = snapped.x - root.x;
+          const sdy = snapped.y - root.y;
+          if (sdx !== 0 || sdy !== 0) onChange([{ op: 'move_zone', id: drag.id, dx: sdx, dy: sdy }]);
+        }
       } else if (drag.kind === 'resize-zone') {
-        const next = applyResizeRect(drag.origX, drag.origY, drag.origW, drag.origH, dx, dy, drag.handle ?? 'se', MIN_ZONE_W, MIN_ZONE_H);
+        const next = computeSnapResize({
+          ir, kind: 'zone', id: drag.id,
+          origX: drag.origX, origY: drag.origY, origW: drag.origW, origH: drag.origH,
+          dx, dy, handle: drag.handle ?? 'se', minW: MIN_ZONE_W, minH: MIN_ZONE_H,
+          gridSize, altBypass: Boolean(drag.altKey),
+        });
         onChange([{ op: 'resize_zone', id: drag.id, x: next.x, y: next.y, w: next.w, h: next.h }]);
       } else if (drag.kind === 'zone-elbow' && drag.elbowCorner) {
         const z = ir.zones.find(item => item.id === drag.id);
         if (z) {
+          const sdx = snap4(dx), sdy = snap4(dy);
           const corner = drag.elbowCorner;
-          const nw = corner === 'top-left' || corner === 'bottom-left' ? drag.origW + dx : drag.origW - dx;
-          const nh = corner === 'top-left' || corner === 'top-right' ? drag.origH + dy : drag.origH - dy;
+          const nw = corner === 'top-left' || corner === 'bottom-left' ? drag.origW + sdx : drag.origW - sdx;
+          const nh = corner === 'top-left' || corner === 'top-right' ? drag.origH + sdy : drag.origH - sdy;
           const next = clampCutout(z.w, z.h, { corner, w: nw, h: nh });
           if (next) onChange([{ op: 'update_zone', id: z.id, cutout: next }]);
         }
       }
     }
     setDrag(null);
-  }, [drag, ir.nodes, ir.zones, onChange]);
+  }, [drag, ir, gridSize, onChange]);
 
   const hitNode = useCallback((x: number, y: number): NodeIR | null => {
     for (let i = ir.nodes.length - 1; i >= 0; i--) {
@@ -691,6 +733,9 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
         onPointerCancel={onPointerUp}
       >
         <defs>
+          <pattern id="snap-dots" width={gridSize} height={gridSize} patternUnits="userSpaceOnUse">
+            <circle cx={1} cy={1} r={0.9} fill={skin.dots} />
+          </pattern>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.muted} /></marker>
           <marker id="arrow-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.muted} /></marker>
           <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.accent} /></marker>
@@ -700,6 +745,9 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
         </defs>
         <rect width="100%" height="100%" fill={skin.paper} data-testid="paper" />
         <g transform={`translate(${-view.x * view.z},${-view.y * view.z}) scale(${view.z})`}>
+          {showDots && (
+            <rect x={-8000} y={-8000} width={16000} height={16000} fill="url(#snap-dots)" style={{ pointerEvents: 'none' }} data-testid="grid-dots" />
+          )}
           {/* nested zones (outer → inner; supports rect, L-shape cutout, and arbitrary orthogonal polygon) */}
           {orderedZones.map(z => {
             const depth = zoneDepth(liveIR.zones, z.id);
@@ -939,6 +987,19 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
             );
           })}
 
+          {/* magnetic smart alignment guides (shown transiently while dragging/resizing) */}
+          {guides.map((g, i) => (
+            g.axis === 'x' ? (
+              <line key={`gx-${i}`} data-testid="snap-guide"
+                x1={g.pos} y1={g.from} x2={g.pos} y2={g.to}
+                stroke={skin.accent} strokeWidth={0.9} strokeDasharray="3,3" style={{ pointerEvents: 'none' }} />
+            ) : (
+              <line key={`gy-${i}`} data-testid="snap-guide"
+                x1={g.from} y1={g.pos} x2={g.to} y2={g.pos}
+                stroke={skin.accent} strokeWidth={0.9} strokeDasharray="3,3" style={{ pointerEvents: 'none' }} />
+            )
+          ))}
+
           {/* connection ghost */}
           {conn && (() => {
             const fromNode = ir.nodes.find(n => n.id === conn.from);
@@ -1054,6 +1115,20 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
           style={{ fontFamily: skin.fonts.mono, fontSize: 9, color: skin.ink, background: 'transparent', border: 'none', padding: '2px 5px', cursor: 'pointer', minWidth: 38 }}>{Math.round(view.z * 100)}%</button>
         <button data-testid="zoom-in-btn" title="Zoom in (+)" onClick={() => zoomBy(1.15)}
           style={{ fontFamily: skin.fonts.mono, fontSize: 11, color: skin.muted, background: 'transparent', border: 'none', padding: '1px 6px', cursor: 'pointer' }}>+</button>
+        <span style={{ width: 1, height: 12, background: skin.rule, margin: '0 2px' }} />
+        <button data-testid="grid-size-btn" title="Hidden snap grid step (click to cycle 16 / 8 / 4 px; hold Alt while dragging for fine 4px)"
+          onClick={cycleGrid}
+          style={{ fontFamily: skin.fonts.mono, fontSize: 9, letterSpacing: '0.06em', color: skin.muted, background: 'transparent', border: 'none', borderRadius: 3, padding: '2px 5px', cursor: 'pointer' }}>
+          {`GRID ${gridSize}`}
+        </button>
+        <button data-testid="grid-dots-btn" title="Show/hide faint background grid dots"
+          onClick={() => setShowDots(d => !d)}
+          style={{
+            fontFamily: skin.fonts.mono, fontSize: 9, letterSpacing: '0.06em',
+            color: showDots ? skin.accent : skin.muted,
+            background: showDots ? skin.accentTint : 'transparent',
+            border: 'none', borderRadius: 3, padding: '2px 5px', cursor: 'pointer',
+          }}>DOTS</button>
       </div>
     </div>
   );

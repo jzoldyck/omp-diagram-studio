@@ -4,6 +4,23 @@
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { homedir } from 'node:os';
+
+function normalizeCliPath(input: string): string {
+  let raw = input.trim().replace(/^["']|["']$/g, '');
+  if (/^file:\/\//i.test(raw)) {
+    raw = raw.replace(/^file:\/\/localhost/i, '').replace(/^file:\/\//i, '');
+    try { raw = decodeURIComponent(raw); } catch { /* keep raw */ }
+    if (/^\/[a-zA-Z]:[\\/]/.test(raw)) raw = raw.slice(1);
+  }
+  if (raw === '~') return homedir();
+  if (/^~[\\/]/.test(raw)) return `${homedir()}/${raw.slice(2)}`;
+  if (process.platform === 'win32') {
+    const msys = /^\/([a-zA-Z])(?:\/(.*))?$/.exec(raw);
+    if (msys) return `${msys[1].toUpperCase()}:/${msys[2] ?? ''}`;
+  }
+  return raw;
+}
 
 interface Args {
   file?: string;
@@ -107,7 +124,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'open-html') {
     if (!a.html) { console.error('open-html: --html <path.html> required'); process.exit(1); }
-    const htmlPath = resolve(a.html);
+    const htmlPath = resolve(normalizeCliPath(a.html));
     const res = await fetch(`${base}/api/html/open`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -129,7 +146,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'save-html') {
     if (!a.html) { console.error('save-html: --html <path.html> required'); process.exit(1); }
-    const htmlPath = resolve(a.html);
+    const htmlPath = resolve(normalizeCliPath(a.html));
     const ir = await fetchIr(base, a);
     const res = await fetch(`${base}/api/html/save`, {
       method: 'POST',

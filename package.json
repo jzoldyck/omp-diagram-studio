@@ -1,6 +1,6 @@
 {
   "name": "omp-diagram-studio",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Local-first editorial diagram studio with orthogonal routing, pin-preserving layout, and oh-my-pi (omp) AI co-editing",
   "repository": "https://github.com/jzoldyck/omp-diagram-studio",
   "scripts": {

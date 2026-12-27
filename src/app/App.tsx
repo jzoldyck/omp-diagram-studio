@@ -764,7 +764,7 @@ export function App() {
                 ['drag empty · Space+drag', 'pan canvas (also 1-finger drag on touch)'],
                 ['wheel · Shift+wheel', 'pan vertical · pan horizontal'],
                 ['⌘/Ctrl+wheel · 2-finger pinch', 'zoom in / out'],
-                ['drag node/zone', 'move (drop auto-pins ◉)'],
+                ['drag node/zone', 'snap to hidden 16px grid + smart guides (hold Alt = fine 4px; drop auto-parents to zone)'],
                 ['right port dot', 'drag edge port→port'],
                 ['double-click', 'inline rename'],
                 ['corners & edges (selected)', '8-handle resize (width/height/both + live px badge)'],

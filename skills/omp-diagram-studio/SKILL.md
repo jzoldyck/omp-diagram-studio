@@ -3,7 +3,7 @@ name: omp-diagram-studio
 description: Co-edit local editorial and enterprise nested architecture diagrams live in omp-diagram-studio via structured JSON graph patches (/api/ir, /api/ir/patch, /api/export) and HTML ADR round-trips (/api/html/open, /api/html/save), fully compatible with the diagram-design skill while preserving human-pinned layouts. Use when the user asks to create, edit, sync, human-in-the-loop refine, or export a diagram in omp-diagram-studio or patch an SVG diagram inside an HTML ADR document.
 license: MIT
 metadata:
-  version: "1.5.0"
+  version: "1.6.0"
 ---
 
 # omp-diagram-studio
