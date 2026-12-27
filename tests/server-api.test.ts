@@ -3,7 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startServer, irStore, isMain } from '../src/server/main';
+import { startServer, parseHosts, irStore, isMain } from '../src/server/main';
 import { emptyIR, type DiagramIR } from '../src/core/ir';
 
 let base = '';
@@ -227,6 +227,16 @@ describe('GET /api/sessions', () => {
     for (let i = 1; i < omp.length; i++) {
       expect((omp[i - 1].updatedAt ?? 0) >= (omp[i].updatedAt ?? 0)).toBe(true);
     }
+  });
+});
+
+describe('parseHosts multi-interface guardrail', () => {
+  it('supports comma-separated private hosts while refusing wildcard 0.0.0.0 and ::', () => {
+    expect(parseHosts(undefined)).toEqual(['127.0.0.1']);
+    expect(parseHosts('0.0.0.0, ::')).toEqual(['127.0.0.1']);
+    expect(parseHosts('127.0.0.1, 192.168.1.10, 100.64.0.1, 0.0.0.0, 127.0.0.1')).toEqual([
+      '127.0.0.1', '192.168.1.10', '100.64.0.1',
+    ]);
   });
 });
 

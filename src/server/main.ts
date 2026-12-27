@@ -25,8 +25,20 @@ const ROOT = resolve(__dirname, '..', '..');
 const DIST = join(ROOT, 'dist');
 const PORT = Number(process.env.PORT ?? 4177);
 export const isMain = process.argv[1] ? basename(process.argv[1]) === 'main.ts' : false;
-const rawHost = (process.env.HOST ?? '127.0.0.1').trim();
-const HOST = rawHost && rawHost !== '0.0.0.0' && rawHost !== '::' ? rawHost : '127.0.0.1';
+
+/** Parse comma-separated bind hosts; always refuses wildcard 0.0.0.0 / :: and falls back to 127.0.0.1. */
+export function parseHosts(raw?: string): string[] {
+  const seen = new Set<string>();
+  for (const part of (raw ?? '127.0.0.1').split(',')) {
+    const h = part.trim();
+    if (!h || h === '0.0.0.0' || h === '::' || h === '[::]') continue;
+    seen.add(h);
+  }
+  return seen.size ? [...seen] : ['127.0.0.1'];
+}
+
+const HOSTS = parseHosts(process.env.HOST);
+const HOST = HOSTS[0];
 export const irStore = new IrStore(ROOT);
 const sseClients = new Set<ServerResponse>();
 const SSE_HEARTBEAT_MS = 25_000;
@@ -371,21 +383,41 @@ async function serveStatic(_req: IncomingMessage, res: ServerResponse, url: stri
   }
 }
 
-export function startServer(port = PORT, host = HOST): ReturnType<ReturnType<typeof createServer>['listen']> {
-  const server = createServer((req, res) => {
+function createAppServer() {
+  return createServer((req, res) => {
     const pathOnly = (req.url ?? '/').split('?')[0];
     if (pathOnly.startsWith('/api/')) return void handleApi(req, res, pathOnly).catch(e => send(res, 500, JSON.stringify({ error: e instanceof Error ? e.message : String(e) })));
     return void serveStatic(req, res, pathOnly).catch(e => send(res, 500, String(e), 'text/plain'));
   });
+}
+
+export function startServer(port = PORT, host = HOST): ReturnType<ReturnType<typeof createServer>['listen']> {
+  const server = createAppServer();
   irStore.setServer(server);
   server.listen(port, host);
   return server;
 }
 
+export function startServers(port = PORT, hosts = HOSTS): ReturnType<ReturnType<typeof createServer>['listen']>[] {
+  const list = parseHosts(hosts.join(','));
+  const servers: ReturnType<ReturnType<typeof createServer>['listen']>[] = [];
+  let openCount = list.length;
+  for (const h of list) {
+    const server = createAppServer();
+    server.on('close', () => {
+      openCount -= 1;
+      if (openCount <= 0) irStore.dispose();
+    });
+    server.listen(port, h);
+    servers.push(server);
+  }
+  return servers;
+}
+
 if (process.argv[1] && basename(process.argv[1]) === 'main.ts') {
-  const server = startServer();
-  console.log(`omp-diagram-studio server on http://${HOST}:${PORT}`);
-  const shutdown = () => { server.close(); process.exit(0); };
+  const servers = startServers(PORT, HOSTS);
+  for (const h of HOSTS) console.log(`omp-diagram-studio server on http://${h}:${PORT}`);
+  const shutdown = () => { servers.forEach(s => s.close()); process.exit(0); };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

@@ -37,7 +37,7 @@ npm test            # 58 unit + integration tests
 npx tsx tests/e2e/drive.spec.ts   # full E2E drive (needs the server running + playwright chromium)
 ```
 
-By default the server binds `127.0.0.1` only (`HOST=<private-lan-ip> ./start.sh` is supported for trusted LAN use; `0.0.0.0` is refused). It serves the built UI and these local endpoints: `/api/omp` (bridge), `/api/export` (html/svg/json/png handoff), `/api/files` (read-only directory browser), `/api/ir` + `/api/ir/patch` (server-backed Diagram IR files), `/api/events` (SSE live sync), `/api/sessions` (Orca/OMP session browser), and `/api/html/{inspect,open,save}` (in-place HTML ADR round-trip).
+By default the server binds `127.0.0.1` only (`HOST=127.0.0.1,<lan-ip>,<tailscale-ip> ./start.sh` is supported for trusted private interfaces; `0.0.0.0` and `::` are refused). It serves the built UI and these local endpoints: `/api/omp` (bridge), `/api/export` (html/svg/json/png handoff), `/api/files` (read-only directory browser), `/api/ir` + `/api/ir/patch` (server-backed Diagram IR files), `/api/events` (SSE live sync), `/api/sessions` (Orca/OMP session browser), and `/api/html/{inspect,open,save}` (in-place HTML ADR round-trip).
 
 ## Live-sync IR files (`.studio-live.json`)
 
