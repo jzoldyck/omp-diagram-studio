@@ -4,7 +4,7 @@
  *  - OMP sessions via .omp/agent/sessions/*​*.jsonl (first ~8 KiB scan)
  */
 import { spawn } from 'node:child_process';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import { join, basename, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { extractJson } from '../core/omp-bridge';
@@ -42,6 +42,29 @@ function spawnCollect(cmd: string, args: string[], timeoutMs: number): Promise<{
   return promise;
 }
 
+/** Clean noisy system/markdown boilerplate from a message preview snippet. */
+function cleanPreview(raw: string): string {
+  // Strip Orca metadata blocks (`[Orca: ...] <<< ... >>>` and standalone `[Orca: ...]`)
+  const stripped = raw
+    .replace(/\[Orca:[\s\S]*?>>>\s*/g, '')
+    .replace(/\[Orca:[^\]]*\]\s*/g, '')
+    .replace(/<image[^>]*>[\s\S]*?<\/image>/g, '[image] ')
+    .replace(/[*_`#>]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped.slice(0, 100);
+}
+
+/** Short human-readable workspace label from encoded OMP session directory name. */
+function cleanWorkspaceDir(dirName: string): string {
+  const parts = dirName.replace(/^-+/, '').split('-').filter(Boolean);
+  if (dirName.includes('orca-bots-')) {
+    const idx = parts.lastIndexOf('bots');
+    if (idx >= 0 && idx + 1 < parts.length) return `bot:${parts.slice(idx + 1).join('-')}`;
+  }
+  return parts.slice(-2).join('/') || dirName;
+}
+
 /** List active/recent Orca chat sessions; [] when orca is absent or errors. */
 export async function listOrcaSessions(): Promise<SessionInfo[]> {
   const { stdout, code, error } = await spawnCollect('orca', ['agent', 'list', '--json'], 5000);
@@ -55,6 +78,7 @@ export async function listOrcaSessions(): Promise<SessionInfo[]> {
       const id = String(a.orcaSessionId ?? a.id ?? '');
       const title = typeof a.title === 'string' && a.title ? a.title : (typeof a.workspace === 'string' ? a.workspace : 'orca chat');
       const state = String(a.state ?? 'unknown');
+      const lastMsg = typeof a.lastAssistantMessage === 'string' ? cleanPreview(a.lastAssistantMessage) : '';
       return {
         id,
         label: title,
@@ -62,6 +86,7 @@ export async function listOrcaSessions(): Promise<SessionInfo[]> {
         status: state,
         updatedAt: typeof a.updatedAt === 'number' ? a.updatedAt : undefined,
         workspace: typeof a.workspace === 'string' ? a.workspace : undefined,
+        preview: lastMsg || undefined,
       };
     })
     .filter(s => s.id && validSessionId(s.id))
@@ -69,27 +94,54 @@ export async function listOrcaSessions(): Promise<SessionInfo[]> {
     .slice(0, 30);
 }
 
-/** First user-text preview from an NDJSON session file's first bytes. */
-function firstUserPreview(head: string): string {
-  for (const line of head.split('\n')) {
+/** Extract user-text preview snippets from an NDJSON chunk (first or last). */
+function extractUserPreviews(chunk: string): string[] {
+  const out: string[] = [];
+  for (const line of chunk.split('\n')) {
     if (!line.trim().startsWith('{')) continue;
     try {
       const ev = JSON.parse(line) as Record<string, unknown>;
       if (ev.type !== 'message') continue;
       const msg = ev.message as { role?: string; content?: unknown } | undefined;
-      if (!msg || msg.role !== 'user' || !Array.isArray(msg.content)) continue;
-      for (const part of msg.content as { type?: string; text?: string }[]) {
-        if (part?.type === 'text' && part.text) return part.text.replace(/\s+/g, ' ').slice(0, 120);
+      if (!msg || msg.role !== 'user') continue;
+      if (typeof msg.content === 'string') {
+        const cleaned = cleanPreview(msg.content);
+        if (cleaned) out.push(cleaned);
+      } else if (Array.isArray(msg.content)) {
+        for (const part of msg.content as { type?: string; text?: string }[]) {
+          if (part?.type === 'text' && part.text) {
+            const cleaned = cleanPreview(part.text);
+            if (cleaned) { out.push(cleaned); break; }
+          }
+        }
       }
-    } catch { /* truncated first line — skip */ }
+    } catch { /* truncated line — skip */ }
   }
-  return '';
+  return out;
 }
 
-/** Scan .omp/agent/sessions/*​*.jsonl (newest 30 by mtime), reading only the first ~8 KiB each. */
+/** Read bounded head + tail chunks from a session file without loading multi-MB transcripts. */
+async function readHeadTail(filePath: string, fileSize: number): Promise<{ head: string; tail: string }> {
+  const fh = await open(filePath, 'r');
+  try {
+    const headLen = Math.min(fileSize, 32768);
+    const headBuf = Buffer.alloc(headLen);
+    await fh.read(headBuf, 0, headLen, 0);
+    const head = headBuf.toString('utf8');
+    if (fileSize <= 32768) return { head, tail: head };
+    const tailLen = Math.min(fileSize, 32768);
+    const tailBuf = Buffer.alloc(tailLen);
+    await fh.read(tailBuf, 0, tailLen, fileSize - tailLen);
+    return { head, tail: tailBuf.toString('utf8') };
+  } finally {
+    await fh.close();
+  }
+}
+
+/** Scan .omp/agent/sessions/*​*.jsonl (newest 30 by mtime) with bounded head/tail preview extraction. */
 export async function listOmpSessions(): Promise<SessionInfo[]> {
   const root = join(homedir(), '.omp', 'agent', 'sessions');
-  const files: { path: string; dir: string; mtime: number }[] = [];
+  const files: { path: string; dir: string; mtime: number; size: number }[] = [];
   for (const dir of await readdir(root).catch(() => [])) {
     const sub = join(root, dir);
     const s = await stat(sub).catch(() => null);
@@ -98,13 +150,13 @@ export async function listOmpSessions(): Promise<SessionInfo[]> {
       if (!f.endsWith('.jsonl')) continue;
       const p = join(sub, f);
       const st = await stat(p).catch(() => null);
-      if (st?.isFile()) files.push({ path: p, dir, mtime: st.mtimeMs });
+      if (st?.isFile()) files.push({ path: p, dir, mtime: st.mtimeMs, size: st.size });
     }
   }
   files.sort((a, b) => b.mtime - a.mtime);
   const out: SessionInfo[] = [];
   for (const f of files.slice(0, 30)) {
-    const head = await readFile(f.path, { encoding: 'utf8', flag: 'r' }).then(t => t.slice(0, 8192)).catch(() => '');
+    const { head, tail } = await readHeadTail(f.path, f.size).catch(() => ({ head: '', tail: '' }));
     let title = '';
     let sessionId = '';
     for (const line of head.split('\n')) {
@@ -117,14 +169,18 @@ export async function listOmpSessions(): Promise<SessionInfo[]> {
       if (title && sessionId) break;
     }
     if (!sessionId) sessionId = basename(f.path, '.jsonl').split('_').pop() ?? basename(f.path, '.jsonl');
+    const tailPreviews = extractUserPreviews(tail);
+    const headPreviews = tailPreviews.length ? [] : extractUserPreviews(head);
+    const preview = tailPreviews[tailPreviews.length - 1] ?? headPreviews[0] ?? '';
+    const ws = cleanWorkspaceDir(f.dir);
     out.push({
       id: sessionId,
-      label: title || dirname(f.path).split('/').pop() || sessionId,
+      label: title || ws || dirname(f.path).split('/').pop() || sessionId,
       agent: 'omp',
       status: 'saved',
       updatedAt: f.mtime,
-      workspace: f.dir.replace(/^-/, '~'),
-      preview: firstUserPreview(head),
+      workspace: ws,
+      preview: preview || undefined,
     });
   }
   return out;

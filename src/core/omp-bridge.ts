@@ -101,6 +101,7 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
             op: 'add_node', id, label,
             sublabel: str('sublabel', 240), tag: str('tag', 16),
             role: roleValid, status: statusValid, icon: str('icon', 24), align: alignValid,
+            fontSize: num('fontSize'),
             x: num('x'), y: num('y'), w: num('w'), h: num('h'),
             zone: op.zone === null ? null : (str('zone', 40) ?? undefined),
           });
@@ -118,6 +119,7 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
           if (op.tag !== undefined) u.tag = str('tag', 16);
           if (op.icon !== undefined) u.icon = str('icon', 24);
           if (align === 'left' || align === 'center') u.align = align;
+          if (op.fontSize !== undefined) u.fontSize = op.fontSize === null ? null : num('fontSize');
           if (role !== undefined) {
             if (!ROLES.includes(role)) errors.push(`bad role ${role}`);
             else u.role = role;
@@ -143,7 +145,7 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
           const id = str('id', 40);
           const w = num('w'), h = num('h');
           if (!id || w === undefined || h === undefined) throw new Error('resize_node needs id/w/h');
-          ops.push({ op: 'resize_node', id, w, h });
+          ops.push({ op: 'resize_node', id, w, h, x: num('x'), y: num('y') });
           break;
         }
         case 'remove_node': {
@@ -211,6 +213,7 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
             icon: str('icon', 24),
             style: zStyle && ZONE_STYLES.includes(zStyle) ? zStyle as ZoneStyle : undefined,
             align: align === 'left' || align === 'right' ? align : undefined,
+            fontSize: num('fontSize'),
             cutout: parseCutout(op.cutout, errors),
             points: parsePoints(op.points, errors),
           });
@@ -231,6 +234,7 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
             else u.style = zStyle;
           }
           if (align === 'left' || align === 'right') u.align = align;
+          if (op.fontSize !== undefined) u.fontSize = op.fontSize === null ? null : num('fontSize');
           if (op.cutout !== undefined) u.cutout = parseCutout(op.cutout, errors);
           if (op.points !== undefined) u.points = parsePoints(op.points, errors);
           if (op.x !== undefined) u.x = num('x');
@@ -404,7 +408,7 @@ export function buildPrompt(req: OmpRequest): string {
     type: req.ir.type, meta: req.ir.meta,
     nodes: req.ir.nodes.map(n => ({
       id: n.id, label: n.label, sublabel: n.sublabel, role: n.role, status: n.status,
-      icon: n.icon, x: n.x, y: n.y, w: n.w, h: n.h, pinned: n.pinned, zone: n.zone,
+      icon: n.icon, align: n.align, fontSize: n.fontSize, x: n.x, y: n.y, w: n.w, h: n.h, pinned: n.pinned, zone: n.zone,
     })),
     edges: req.ir.edges.map(e => ({
       id: e.id, source: e.source, target: e.target, label: e.label,
@@ -415,9 +419,9 @@ export function buildPrompt(req: OmpRequest): string {
   const fileRefs = req.files?.length ? `\nReferenced files: ${req.files.map(f => `@${f}`).join(' ')}` : '';
   return [
     'You are editing a diagram-design compatible editorial diagram. Respond ONLY with JSON: {"ops": [...], "notes": "..."}.',
-    `Ops vocabulary: add_node{id,label,sublabel,tag,role,status,icon,align,x,y,w,h,zone}, update_node{id,...}, move_node{id,x,y}, resize_node{id,w,h}, remove_node{id}, add_edge{id,source,target,label,style,bidirectional,sourceDir,targetDir}, update_edge{id,...}, remove_edge{id}, add_zone{id,label,x,y,w,h,parent,meta,icon,style,align,cutout:{corner,w,h},points}, update_zone{id,...}, move_zone{id,dx,dy}, resize_zone{id,w,h,x,y}, remove_zone{id}, update_meta{title,subtitle,detail,legend}.`,
+    `Ops vocabulary: add_node{id,label,sublabel,tag,role,status,icon,align,fontSize,x,y,w,h,zone}, update_node{id,...}, move_node{id,x,y}, resize_node{id,w,h,x,y}, remove_node{id}, add_edge{id,source,target,label,style,bidirectional,sourceDir,targetDir}, update_edge{id,...}, remove_edge{id}, add_zone{id,label,x,y,w,h,parent,meta,icon,style,align,fontSize,cutout:{corner,w,h},points}, update_zone{id,...}, move_zone{id,dx,dy}, resize_zone{id,w,h,x,y}, remove_zone{id}, update_meta{title,subtitle,detail,legend}.`,
     `CRITICAL: never move pinned nodes (pinned:true) unless the user explicitly asks for a full re-layout. Preserve every existing node/zone id unless removing.`,
-    `PLACEMENT: new node x/y/w/h MUST be multiples of 4 (4px grid) and MUST NOT overlap any existing node or its 24px clearance. Leave >=32px header room at top of any zone for its label.`,
+    `PLACEMENT & PROPORTIONAL SIZING: x/y/w/h MUST be multiples of 4 (4px grid) with >=24px clearance between unrelated nodes and >=32px header room inside zones. Do NOT make every box identical 160x72 — size each box proportionally to its diagram role and container grid (e.g. tall left-column anchor actors spanning multiple target zones h=160..300; full-width spanning nodes filling zone inner width above 2-up/3-up sibling columns; compact uniform stacks h=36..44 for service lists; min node size 64x32). Set optional fontSize (8-24, omit for auto-fit) when hierarchy or dense compact cards benefit from it.`,
     budget,
     `Current diagram: ${current}`,
     req.workspace ? `Workspace context directory: ${req.workspace}` : '',

@@ -4,7 +4,10 @@
  * bidirectional arrows, container-attached edges, and horizontal bottom legend strips.
  */
 import type { DiagramIR, NodeStatus } from '../core/ir';
-import { snap4, sortZonesByDepth, zoneDepth, zonePolygonPoints, roundedPolygonPath, zoneHeaderRect } from '../core/ir';
+import {
+  snap4, sortZonesByDepth, zoneDepth, zonePolygonPoints, roundedPolygonPath, zoneHeaderRect,
+  computeNodeTypography, computeZoneTypography,
+} from '../core/ir';
 import { routeAll, pathWithHops } from '../core/router';
 import { renderIconSvg } from '../core/icons';
 import {
@@ -89,24 +92,27 @@ export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: st
 
     const hdr = zoneHeaderRect(z);
     const hasMeta = Boolean(z.meta);
-    const isRich = Boolean(z.icon || z.meta || z.parent || isPoly || orderedZones.some(o => o.parent === z.id));
+    const isRich = Boolean(z.icon || z.meta || z.parent || isPoly || z.fontSize || orderedZones.some(o => o.parent === z.id));
+    const zTypo = computeZoneTypography(z, isRich);
     if (isRich) {
-      const iconW = z.icon ? 18 : 0;
+      const iconSize = Math.min(18, Math.max(12, Math.round(zTypo.titleSize * 1.25)));
+      const iconW = z.icon ? iconSize + 4 : 0;
       const rightAligned = z.align === 'right';
       const titleX = rightAligned ? hdr.x + hdr.w - 12 : hdr.x + 12 + iconW;
+      const titleY = hdr.y + Math.max(17, Math.round(zTypo.titleSize * 1.65));
       const anchor = rightAligned ? 'end' : 'start';
       if (z.icon) {
-        const ix = rightAligned ? hdr.x + hdr.w - 28 : hdr.x + 10;
-        parts.push(renderIconSvg(z.icon, ix, hdr.y + 8, 14, skin.ink));
+        const ix = rightAligned ? hdr.x + hdr.w - 12 - iconSize : hdr.x + 10;
+        parts.push(renderIconSvg(z.icon, ix, titleY - iconSize + 2, iconSize, skin.ink));
       }
-      parts.push(`<text x="${titleX}" y="${hdr.y + 19}" fill="${skin.ink}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="${anchor}">${esc(z.label)}</text>`);
+      parts.push(`<text x="${titleX}" y="${titleY}" fill="${skin.ink}" font-size="${zTypo.titleSize}" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="${anchor}">${esc(z.label)}</text>`);
       if (hasMeta && z.meta) {
-        parts.push(`<text x="${hdr.x + hdr.w - 12}" y="${hdr.y + 18}" fill="${skin.soft}" font-size="8" font-family="${skin.fonts.mono}" text-anchor="end">${esc(z.meta)}</text>`);
+        parts.push(`<text x="${hdr.x + hdr.w - 12}" y="${titleY - 1}" fill="${skin.soft}" font-size="${zTypo.metaSize}" font-family="${skin.fonts.mono}" text-anchor="end">${esc(z.meta)}</text>`);
       }
     } else {
       const lw = Math.max(40, z.label.length * 6 + 16);
       parts.push(`<rect x="${hdr.x + 12}" y="${hdr.y + 4}" width="${lw}" height="12" rx="2" fill="${skin.paper}"/>`);
-      parts.push(`<text x="${hdr.x + 12 + lw / 2}" y="${hdr.y + 13}" fill="${skin.soft}" font-size="7" font-family="${skin.fonts.mono}" text-anchor="middle" letter-spacing="0.14em">${esc(z.label.toUpperCase())}</text>`);
+      parts.push(`<text x="${hdr.x + 12 + lw / 2}" y="${hdr.y + 13}" fill="${skin.soft}" font-size="${zTypo.titleSize}" font-family="${skin.fonts.mono}" text-anchor="middle" letter-spacing="0.14em">${esc(z.label.toUpperCase())}</text>`);
     }
   }
 
@@ -129,9 +135,12 @@ export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: st
     parts.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="6" fill="${skin.paper}"/>`);
     parts.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="6" fill="${t.fill}" stroke="${t.stroke}" stroke-width="${t.strokeWidth ?? 1}"${t.dashed ? ' stroke-dasharray="4,3"' : ''}/>`);
 
-    const subLines = n.sublabel ? n.sublabel.split('\n').map(l => l.trim()).filter(Boolean) : [];
-    const leftAlign = n.align === 'left' || subLines.length >= 3;
+    const typo = computeNodeTypography(n);
+    const { labelSize, subSize, labelLines, subLines, lineH, subLineH, iconSize, leftAlign } = typo;
     const cx = n.x + n.w / 2;
+    const labelBlockH = labelLines.length * lineH;
+    const subBlockH = subLines.length ? 3 + subLines.length * subLineH : 0;
+    const totalBlockH = labelBlockH + subBlockH;
 
     if (n.tag) {
       const tw = Math.max(28, n.tag.length * 6 + 12);
@@ -141,34 +150,50 @@ export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: st
     }
 
     if (leftAlign) {
-      const iconOffset = n.icon ? 22 : 0;
-      const topY = n.tag ? n.y + 34 : n.y + 24;
+      const iconOffset = n.icon ? iconSize + 6 : 0;
+      const topY = n.tag
+        ? n.y + 24 + labelSize
+        : (n.h <= 56 && subLines.length <= 1
+          ? Math.max(n.y + labelSize + 4, n.y + (n.h - totalBlockH) / 2 + labelSize - 1)
+          : n.y + Math.max(18, labelSize + 10));
+      const labelX = n.x + 12 + iconOffset;
       if (n.icon) {
-        parts.push(renderIconSvg(n.icon, n.x + 12, topY - 12, 16, t.stroke));
+        parts.push(renderIconSvg(n.icon, n.x + 10, topY - iconSize + 2, iconSize, t.stroke));
       }
-      parts.push(`<text x="${n.x + 12 + iconOffset}" y="${topY}" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="start">${esc(n.label)}</text>`);
+      if (labelLines.length === 1) {
+        parts.push(`<text x="${labelX}" y="${topY}" fill="${skin.ink}" font-size="${labelSize}" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="start">${esc(labelLines[0])}</text>`);
+      } else {
+        const spans = labelLines.map((ln, idx) => `<tspan x="${labelX}" dy="${idx === 0 ? 0 : lineH}">${esc(ln)}</tspan>`).join('');
+        parts.push(`<text x="${labelX}" y="${topY}" fill="${skin.ink}" font-size="${labelSize}" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="start">${spans}</text>`);
+      }
+      const subStartY = topY + (labelLines.length - 1) * lineH + subLineH + 2;
       subLines.forEach((line, idx) => {
-        const sy = topY + 18 + idx * 14;
-        parts.push(`<text x="${n.x + 12 + (n.icon ? 4 : 0)}" y="${sy}" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}" text-anchor="start">${esc(line)}</text>`);
+        const sy = subStartY + idx * subLineH;
+        parts.push(`<text x="${labelX}" y="${sy}" fill="${skin.muted}" font-size="${subSize}" font-family="${skin.fonts.mono}" text-anchor="start">${esc(line)}</text>`);
       });
     } else {
-      const totalBlockH = 14 + subLines.length * 13;
       const startY = n.tag
-        ? n.y + 36
-        : Math.max(n.y + 22, n.y + (n.h - totalBlockH) / 2 + 12);
+        ? n.y + 24 + labelSize
+        : Math.max(n.y + labelSize + 4, n.y + (n.h - totalBlockH) / 2 + labelSize - 1);
+      const labelX = n.icon ? cx + Math.round(iconSize / 2) + 1 : cx;
       if (n.icon) {
-        parts.push(renderIconSvg(n.icon, n.x + 10, startY - 12, 14, t.stroke));
+        parts.push(renderIconSvg(n.icon, n.x + 10, startY - iconSize + 2, iconSize, t.stroke));
       }
-      const labelX = n.icon ? cx + 6 : cx;
-      parts.push(`<text x="${labelX}" y="${startY}" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="middle">${esc(n.label)}</text>`);
+      if (labelLines.length === 1) {
+        parts.push(`<text x="${labelX}" y="${startY}" fill="${skin.ink}" font-size="${labelSize}" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="middle">${esc(labelLines[0])}</text>`);
+      } else {
+        const spans = labelLines.map((ln, idx) => `<tspan x="${labelX}" dy="${idx === 0 ? 0 : lineH}">${esc(ln)}</tspan>`).join('');
+        parts.push(`<text x="${labelX}" y="${startY}" fill="${skin.ink}" font-size="${labelSize}" font-weight="600" font-family="${skin.fonts.sans}" text-anchor="middle">${spans}</text>`);
+      }
+      const subStartY = startY + (labelLines.length - 1) * lineH + subLineH + 2;
       subLines.forEach((line, idx) => {
-        const sy = startY + 14 + idx * 13;
-        parts.push(`<text x="${cx}" y="${sy}" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}" text-anchor="middle">${esc(line)}</text>`);
+        const sy = subStartY + idx * subLineH;
+        parts.push(`<text x="${cx}" y="${sy}" fill="${skin.muted}" font-size="${subSize}" font-family="${skin.fonts.mono}" text-anchor="middle">${esc(line)}</text>`);
       });
     }
 
     if (n.pinned && !opts?.forExport) {
-      parts.push(`<text x="${n.x + n.w - 10}" y="${n.y + 14}" fill="${skin.soft}" font-size="8" font-family="${skin.fonts.mono}" text-anchor="middle">◉</text>`);
+      parts.push(`<text x="${n.x + n.w - 10}" y="${n.y + 12}" fill="${skin.soft}" font-size="7" font-family="${skin.fonts.mono}" text-anchor="middle">◉</text>`);
     }
   }
 
@@ -215,7 +240,7 @@ export function exportHTML(ir: DiagramIR, opts?: { embedIr?: boolean }): string 
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${esc(ir.meta.title)}</title>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+Thai:wght@400;500;600&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: ${skin.fonts.sans}; background: ${skin.paper}; color: ${skin.ink}; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }

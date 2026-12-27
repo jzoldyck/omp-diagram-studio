@@ -4,8 +4,10 @@
  * sublabels, icons, dimensions, nested zones, bidirectional edges, and port directions.
  */
 import type { DiagramIR, GraphOp, NodeRole, NodeStatus, ZoneStyle, ZoneCutoutCorner, EdgeStyle, Dir } from '../core/ir';
-import { snap4 } from '../core/ir';
+import { snap4, measureNodeFit, computeFillZoneOp, computeFitZoneOp, MIN_NODE_W, MIN_NODE_H, MIN_ZONE_W, MIN_ZONE_H } from '../core/ir';
 import { ICON_NAMES } from '../core/icons';
+
+const FONT_SIZES = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24];
 
 interface InspectorBarProps {
   ir: DiagramIR;
@@ -88,14 +90,27 @@ export function InspectorBar({ ir, selection, onChange, onAddChildZone, onClearS
             <option value="left">left</option>
           </select>
         </label>
+        <label style={labelStyle}>FONT
+          <select data-testid="node-font-select" style={{ ...inputStyle, marginLeft: 4 }} value={node.fontSize ?? ''}
+            onChange={e => onChange([{ op: 'update_node', id: node.id, fontSize: e.target.value ? Number(e.target.value) : null }])}>
+            <option value="">auto</option>
+            {FONT_SIZES.map(fs => <option key={fs} value={fs}>{fs}px</option>)}
+          </select>
+        </label>
         <label style={labelStyle}>W
-          <input type="number" step={4} min={80} max={640} style={{ ...inputStyle, width: 54, marginLeft: 4 }} value={node.w}
+          <input type="number" step={4} min={MIN_NODE_W} max={800} style={{ ...inputStyle, width: 54, marginLeft: 4 }} value={node.w}
             onChange={e => onChange([{ op: 'resize_node', id: node.id, w: Number(e.target.value) || node.w, h: node.h }])} />
         </label>
         <label style={labelStyle}>H
-          <input type="number" step={4} min={48} max={640} style={{ ...inputStyle, width: 54, marginLeft: 4 }} value={node.h}
+          <input type="number" step={4} min={MIN_NODE_H} max={800} style={{ ...inputStyle, width: 54, marginLeft: 4 }} value={node.h}
             onChange={e => onChange([{ op: 'resize_node', id: node.id, w: node.w, h: Number(e.target.value) || node.h }])} />
         </label>
+        <button data-testid="fit-node-btn" style={btnStyle} title="Resize box to fit its text and sublabel"
+          onClick={() => { const fit = measureNodeFit(node); onChange([{ op: 'resize_node', id: node.id, w: fit.w, h: fit.h }]); }}>FIT TEXT</button>
+        {node.zone && (
+          <button data-testid="fill-zone-btn" style={btnStyle} title="Expand box width to fill its parent zone"
+            onClick={() => { const op = computeFillZoneOp(ir, node.id); if (op) onChange([op]); }}>FILL ZONE</button>
+        )}
         <button style={btnStyle} onClick={() => { onChange([{ op: 'remove_node', id: node.id }]); onClearSelection(); }}>DELETE</button>
       </div>
     );
@@ -172,14 +187,23 @@ export function InspectorBar({ ir, selection, onChange, onAddChildZone, onClearS
             </label>
           </>
         )}
+        <label style={labelStyle}>FONT
+          <select data-testid="zone-font-select" style={{ ...inputStyle, marginLeft: 4 }} value={zone.fontSize ?? ''}
+            onChange={e => onChange([{ op: 'update_zone', id: zone.id, fontSize: e.target.value ? Number(e.target.value) : null }])}>
+            <option value="">auto</option>
+            {FONT_SIZES.map(fs => <option key={fs} value={fs}>{fs}px</option>)}
+          </select>
+        </label>
         <label style={labelStyle}>W
-          <input type="number" step={4} min={120} max={2400} style={{ ...inputStyle, width: 58, marginLeft: 4 }} value={zone.w}
+          <input type="number" step={4} min={MIN_ZONE_W} max={2400} style={{ ...inputStyle, width: 58, marginLeft: 4 }} value={zone.w}
             onChange={e => onChange([{ op: 'resize_zone', id: zone.id, w: Number(e.target.value) || zone.w, h: zone.h }])} />
         </label>
         <label style={labelStyle}>H
-          <input type="number" step={4} min={80} max={2000} style={{ ...inputStyle, width: 58, marginLeft: 4 }} value={zone.h}
+          <input type="number" step={4} min={MIN_ZONE_H} max={2000} style={{ ...inputStyle, width: 58, marginLeft: 4 }} value={zone.h}
             onChange={e => onChange([{ op: 'resize_zone', id: zone.id, w: zone.w, h: Number(e.target.value) || zone.h }])} />
         </label>
+        <button data-testid="fit-zone-btn" style={btnStyle} title="Resize zone tightly around all nested children"
+          onClick={() => { const op = computeFitZoneOp(ir, zone.id); if (op) onChange([op]); }}>FIT CHILDREN</button>
         <button style={btnStyle} onClick={() => onAddChildZone(zone.id)}>+ CHILD ZONE</button>
         <button style={btnStyle} onClick={() => { onChange([{ op: 'remove_zone', id: zone.id }]); onClearSelection(); }}>DELETE</button>
       </div>

@@ -3,8 +3,26 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import type { DiagramIR, GraphOp } from '../core/ir';
 import { humanOp } from '../core/ir';
 
-export type SessionMode = 'fresh' | 'orca' | 'omp-resume';
+export type SessionMode = 'fresh' | 'orca' | 'omp-fork';
 export interface SessionInfo { id: string; label: string; agent: string; status: string; updatedAt?: number; workspace?: string; preview?: string }
+
+function formatAge(updatedAt?: number): string {
+  if (!updatedAt) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - updatedAt) / 1000));
+  if (diffSec < 60) return 'now';
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 48) return `${hr}h ago`;
+  return `${Math.floor(hr / 24)}d ago`;
+}
+
+function formatSessionOption(s: SessionInfo): string {
+  const age = formatAge(s.updatedAt);
+  const head = [s.label.slice(0, 24), age, s.status !== 'saved' ? s.status : ''].filter(Boolean).join(' · ');
+  if (s.preview) return `${head} — ${s.preview.slice(0, 44)}`;
+  return `${head} (${s.id.slice(0, 8)})`;
+}
 
 export interface OmpPanelProps {
   ir: DiagramIR;
@@ -80,8 +98,8 @@ export function OmpPanel({ ir, pendingOps, status, statusMsg, elapsed, onPrompt,
       </div>
 
       <div style={{ padding: '12px 16px', borderBottom: `1px solid ${rule}` }}>
-        {/* session selector: fresh / linked Orca chat / resume an OMP session */}
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }} data-testid="session-selector">
+        {/* session selector: fresh / linked Orca chat / safe fork of an OMP session */}
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }} data-testid="session-selector">
           <select
             data-testid="session-mode"
             value={sessionMode}
@@ -90,7 +108,7 @@ export function OmpPanel({ ir, pendingOps, status, statusMsg, elapsed, onPrompt,
           >
             <option value="fresh">Fresh</option>
             <option value="orca">Orca session</option>
-            <option value="omp-resume">OMP resume</option>
+            <option value="omp-fork">OMP fork</option>
           </select>
           {sessionMode !== 'fresh' && (
             <>
@@ -99,16 +117,34 @@ export function OmpPanel({ ir, pendingOps, status, statusMsg, elapsed, onPrompt,
                 data-testid="session-id"
                 value={sessionId ?? ''}
                 onChange={e => onSessionId(e.target.value || null)}
-                style={{ flex: 2, background: 'transparent', border: `1px solid ${rule}`, borderRadius: 4, padding: '4px 6px', color: ink, fontFamily: mono, fontSize: 10 }}
+                style={{ flex: 2, minWidth: 0, background: 'transparent', border: `1px solid ${rule}`, borderRadius: 4, padding: '4px 6px', color: ink, fontFamily: mono, fontSize: 10 }}
               >
-                <option value="">{sessions.orca.length || sessions.omp.length ? 'pick a session…' : 'loading…'}</option>
+                <option value="">{(sessionMode === 'orca' ? sessions.orca : sessions.omp).length ? 'pick a session…' : 'loading…'}</option>
                 {(sessionMode === 'orca' ? sessions.orca : sessions.omp).map(s => (
-                  <option key={s.id} value={s.id}>{s.label.slice(0, 40)} · {s.status}</option>
+                  <option key={s.id} value={s.id}>{formatSessionOption(s)}</option>
                 ))}
               </select>
             </>
           )}
         </div>
+        {sessionMode !== 'fresh' && (() => {
+          const list = sessionMode === 'orca' ? sessions.orca : sessions.omp;
+          const picked = list.find(s => s.id === sessionId);
+          return (
+            <div data-testid="session-hint" style={{ fontFamily: mono, fontSize: 9, color: muted, marginBottom: 8, lineHeight: 1.4 }}>
+              {picked ? (
+                <>
+                  <div style={{ color: ink }}>{picked.label}{picked.workspace && picked.workspace !== picked.label ? ` · ${picked.workspace}` : ''}{picked.updatedAt ? ` · ${formatAge(picked.updatedAt)}` : ''}</div>
+                  {picked.preview && <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>“{picked.preview}”</div>}
+                </>
+              ) : (
+                sessionMode === 'omp-fork'
+                  ? 'Forks context safely — never modifies the original session.'
+                  : 'Sends into the live Orca chat so it keeps diagram context.'
+              )}
+            </div>
+          );
+        })()}
         <textarea
           data-testid="omp-prompt"
           value={instruction}

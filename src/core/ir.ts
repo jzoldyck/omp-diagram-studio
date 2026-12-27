@@ -29,6 +29,8 @@ export interface NodeIR {
   status?: NodeStatus;
   icon?: string;
   align?: 'center' | 'left';
+  /** Optional explicit label font size in px (8–24). Omit for smart auto-sizing. */
+  fontSize?: number;
   x: number; y: number; w: number; h: number;
   pinned: boolean;
   zone?: string | null;
@@ -57,6 +59,8 @@ export interface ZoneIR {
   icon?: string;
   style?: ZoneStyle;
   align?: 'left' | 'right';
+  /** Optional explicit header title font size in px (8–24). Omit for auto-sizing. */
+  fontSize?: number;
   /** Optional corner cutout to turn this zone into a seamless L-shaped container (┘ └ ┐ ┌) */
   cutout?: ZoneCutout | null;
   /** Optional explicit closed orthogonal polygon vertices (for arbitrary rectilinear shapes) */
@@ -92,9 +96,216 @@ export const uid = (() => {
 })();
 
 export const DEFAULT_W = 160, DEFAULT_H = 72;
-export const MIN_NODE_W = 80, MIN_NODE_H = 48;
-export const MIN_ZONE_W = 120, MIN_ZONE_H = 80;
+export const MIN_NODE_W = 64, MIN_NODE_H = 32;
+export const MIN_ZONE_W = 120, MIN_ZONE_H = 72;
+export const MIN_FONT_SIZE = 8, MAX_FONT_SIZE = 24;
 export const MAX_ZONES = 32;
+
+export function clampFontSize(v?: number | null): number | undefined {
+  if (v === undefined || v === null || !Number.isFinite(v) || v <= 0) return undefined;
+  return clamp(Math.round(v), MIN_FONT_SIZE, MAX_FONT_SIZE);
+}
+
+/** Style-guide width budget: wide/CJK/Thai chars = 1em, mono = 0.62em, latin sans ≈ 0.58em. */
+export function textWidthBudget(label: string, fontSize: number, mono = false): number {
+  let em = 0;
+  for (const ch of label) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const wide = cp > 0x1100 && (
+      cp <= 0x115F ||
+      (cp >= 0x2E80 && cp <= 0xA4CF) ||
+      (cp >= 0xAC00 && cp <= 0xD7A3) ||
+      (cp >= 0xF900 && cp <= 0xFAFF) ||
+      (cp >= 0xFE30 && cp <= 0xFE4F) ||
+      (cp >= 0xFF00 && cp <= 0xFF60) ||
+      (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+      (cp >= 0x0E00 && cp <= 0x0E7F)
+    );
+    em += wide ? 1 : (mono ? 0.62 : 0.58);
+  }
+  return Math.ceil(em * fontSize);
+}
+
+/** Wrap text into lines fitting inside maxWidth (word-aware, falls back to char split for long tokens/Thai). */
+export function wrapTextLines(text: string, maxWidth: number, fontSize: number, maxLines = 3, mono = false): string[] {
+  const clean = text.trim();
+  if (!clean) return [''];
+  if (maxWidth <= 0 || textWidthBudget(clean, fontSize, mono) <= maxWidth) return [clean];
+  const words = clean.split(/\s+/);
+  const lines: string[] = [];
+  let cur = '';
+  const pushCharSplit = (token: string) => {
+    let chunk = '';
+    for (const ch of token) {
+      const next = chunk + ch;
+      if (chunk && textWidthBudget(next, fontSize, mono) > maxWidth) {
+        lines.push(chunk);
+        if (lines.length >= maxLines) return;
+        chunk = ch;
+      } else {
+        chunk = next;
+      }
+    }
+    if (chunk && lines.length < maxLines) cur = chunk;
+  };
+  for (const word of words) {
+    if (lines.length >= maxLines) break;
+    const candidate = cur ? `${cur} ${word}` : word;
+    if (textWidthBudget(candidate, fontSize, mono) <= maxWidth) {
+      cur = candidate;
+    } else if (!cur) {
+      pushCharSplit(word);
+    } else {
+      lines.push(cur);
+      cur = '';
+      if (lines.length >= maxLines) break;
+      if (textWidthBudget(word, fontSize, mono) <= maxWidth) cur = word;
+      else pushCharSplit(word);
+    }
+  }
+  if (cur && lines.length < maxLines) lines.push(cur);
+  return lines.length ? lines : [clean];
+}
+
+export interface NodeTypography {
+  labelSize: number;
+  subSize: number;
+  labelLines: string[];
+  subLines: string[];
+  lineH: number;
+  subLineH: number;
+  iconSize: number;
+  leftAlign: boolean;
+}
+
+/** Shared typography solver for both Canvas and SVG/HTML export so rendered text always fits n.w × n.h. */
+export function computeNodeTypography(n: NodeIR): NodeTypography {
+  const rawSubLines = n.sublabel ? n.sublabel.split('\n').map(l => l.trim()).filter(Boolean) : [];
+  const leftAlign = n.align === 'left' || rawSubLines.length >= 3;
+  const padX = leftAlign ? 20 : 16;
+  const baseIconReserve = n.icon ? (leftAlign ? 22 : 18) : 0;
+  const availW = Math.max(40, n.w - padX - baseIconReserve);
+
+  let labelSize: number;
+  if (n.fontSize !== undefined) {
+    labelSize = clampFontSize(n.fontSize) ?? 12;
+  } else {
+    // Auto-scale smoothly for compact height or narrow width while defaulting to 12px editorial spec
+    labelSize = 12;
+    if (n.h <= 38) labelSize = rawSubLines.length ? 10 : 11;
+    else if (n.h <= 44 && rawSubLines.length >= 2) labelSize = 10;
+    const needed = textWidthBudget(n.label, labelSize);
+    if (needed > availW) {
+      const floor = n.w <= 116 || n.h <= 44 ? 9 : 10;
+      for (let s = labelSize - 1; s >= floor; s--) {
+        if (textWidthBudget(n.label, s) <= availW) { labelSize = s; break; }
+        labelSize = s;
+      }
+    }
+  }
+
+  const subSize = Math.max(8, Math.min(16, Math.round(labelSize * 0.75)));
+  const maxLabelLines = n.h <= 40 ? 1 : (rawSubLines.length ? 2 : 3);
+  const labelLines = wrapTextLines(n.label, availW, labelSize, maxLabelLines, false);
+
+  const subAvailW = Math.max(40, n.w - (leftAlign ? 20 : 14));
+  const subLines: string[] = [];
+  for (const line of rawSubLines) {
+    const wrapped = wrapTextLines(line, subAvailW, subSize, 2, true);
+    subLines.push(...wrapped);
+  }
+
+  const lineH = Math.round(labelSize * 1.25);
+  const subLineH = Math.round(subSize * 1.38);
+  const iconSize = n.h <= 40 ? Math.min(13, labelSize + 1) : (leftAlign ? Math.min(20, Math.round(labelSize * 1.3)) : Math.min(18, Math.round(labelSize * 1.15)));
+
+  return { labelSize, subSize, labelLines, subLines, lineH, subLineH, iconSize, leftAlign };
+}
+
+export interface ZoneTypography {
+  titleSize: number;
+  metaSize: number;
+  headerH: number;
+}
+
+export function computeZoneTypography(z: ZoneIR, isRich: boolean): ZoneTypography {
+  const explicit = clampFontSize(z.fontSize);
+  const titleSize = explicit ?? (isRich ? 11 : 7);
+  const metaSize = Math.max(7, Math.min(14, Math.round(titleSize * 0.73)));
+  const headerH = Math.max(24, snap4(titleSize * 2.4));
+  return { titleSize, metaSize, headerH };
+}
+
+/** Compute tight, well-proportioned (w, h) on the 4px grid to fit a node's text, sublabel, tag, and icon. */
+export function measureNodeFit(n: Pick<NodeIR, 'label' | 'sublabel' | 'tag' | 'icon' | 'align' | 'fontSize'>): { w: number; h: number } {
+  const labelSize = clampFontSize(n.fontSize) ?? 12;
+  const subSize = Math.max(8, Math.min(16, Math.round(labelSize * 0.75)));
+  const subLines = n.sublabel ? n.sublabel.split('\n').map(l => l.trim()).filter(Boolean) : [];
+  const leftAlign = n.align === 'left' || subLines.length >= 3;
+  const iconW = n.icon ? (leftAlign ? 24 : 20) : 0;
+  const rawLabelW = textWidthBudget(n.label, labelSize) + iconW + 28;
+  const maxSubW = subLines.reduce((m, l) => Math.max(m, textWidthBudget(l, subSize, true) + 24), 0);
+  const tagW = n.tag ? Math.max(28, n.tag.length * 6 + 12) + 24 : 0;
+
+  let targetW = Math.max(rawLabelW, maxSubW, tagW);
+  let labelLineCount = 1;
+  if (targetW > 360) {
+    targetW = Math.min(380, Math.max(220, Math.ceil(rawLabelW / 2) + 28, maxSubW));
+    labelLineCount = wrapTextLines(n.label, targetW - iconW - 24, labelSize, 3, false).length;
+  }
+  const w = clamp(snap4(targetW), MIN_NODE_W, 560);
+
+  const lineH = Math.round(labelSize * 1.25);
+  const subLineH = Math.round(subSize * 1.4);
+  const tagH = n.tag ? 18 : 0;
+  const textH = labelLineCount * lineH + (subLines.length ? 4 + subLines.length * subLineH : 0);
+  const padY = subLines.length === 0 && !n.tag ? 20 : 24;
+  const h = clamp(snap4(tagH + textH + padY), MIN_NODE_H, 480);
+  return { w, h };
+}
+
+/** Expand a node horizontally to fill the usable inner width of its parent zone (respecting L-shape notches). */
+export function computeFillZoneOp(ir: DiagramIR, nodeId: string, pad = 16): GraphOp | null {
+  const n = ir.nodes.find(x => x.id === nodeId);
+  if (!n || !n.zone) return null;
+  const z = ir.zones.find(x => x.id === n.zone);
+  if (!z) return null;
+  let left = z.x + pad;
+  let right = z.x + z.w - pad;
+  const c = clampCutout(z.w, z.h, z.cutout);
+  if (c) {
+    const cy = n.y + n.h / 2;
+    if (c.corner === 'top-left' && cy < z.y + c.h) left = z.x + c.w + pad;
+    else if (c.corner === 'top-right' && cy < z.y + c.h) right = z.x + z.w - c.w - pad;
+    else if (c.corner === 'bottom-left' && cy > z.y + z.h - c.h) left = z.x + c.w + pad;
+    else if (c.corner === 'bottom-right' && cy > z.y + z.h - c.h) right = z.x + z.w - c.w - pad;
+  }
+  const w = Math.max(MIN_NODE_W, snap4(right - left));
+  return { op: 'resize_node', id: n.id, x: snap4(left), y: n.y, w, h: n.h };
+}
+
+/** Tight-fit a zone around all its direct/descendant child zones and nodes with uniform padding. */
+export function computeFitZoneOp(ir: DiagramIR, zoneId: string, padX = 16, padBottom = 16, headerTop = 32): GraphOp | null {
+  const z = ir.zones.find(x => x.id === zoneId);
+  if (!z) return null;
+  const desc = descendantZoneIds(ir.zones, zoneId);
+  const childZones = ir.zones.filter(cz => cz.id !== zoneId && desc.has(cz.id));
+  const childNodes = ir.nodes.filter(n => (n.zone && desc.has(n.zone)) || isNodeInZone(n, z));
+  const boxes = [
+    ...childZones.map(b => ({ x: b.x, y: b.y, w: b.w, h: b.h })),
+    ...childNodes.map(b => ({ x: b.x, y: b.y, w: b.w, h: b.h })),
+  ];
+  if (!boxes.length) return null;
+  const minX = Math.min(...boxes.map(b => b.x));
+  const minY = Math.min(...boxes.map(b => b.y));
+  const maxX = Math.max(...boxes.map(b => b.x + b.w));
+  const maxY = Math.max(...boxes.map(b => b.y + b.h));
+  const nx = snap4(minX - padX);
+  const ny = snap4(minY - headerTop);
+  const nw = Math.max(MIN_ZONE_W, snap4(maxX + padX - nx));
+  const nh = Math.max(MIN_ZONE_H, snap4(maxY + padBottom - ny));
+  return { op: 'resize_zone', id: z.id, x: nx, y: ny, w: nw, h: nh };
+}
 
 export function makeNode(label: string, x: number, y: number, role: NodeRole = 'backend', sublabel?: string): NodeIR {
   return { id: uid('n'), label, sublabel, role, x: snap4(x), y: snap4(y), w: DEFAULT_W, h: DEFAULT_H, pinned: false, zone: null };
@@ -308,16 +519,16 @@ export function budgetWarnings(ir: DiagramIR): string[] {
 
 // ---------- graph ops (human + AI share these) ----------
 export type GraphOp =
-  | { op: 'add_node'; id: string; label: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; x?: number; y?: number; w?: number; h?: number; zone?: string | null }
-  | { op: 'update_node'; id: string; label?: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; w?: number; h?: number; zone?: string | null }
+  | { op: 'add_node'; id: string; label: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number; x?: number; y?: number; w?: number; h?: number; zone?: string | null }
+  | { op: 'update_node'; id: string; label?: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number | null; w?: number; h?: number; zone?: string | null }
   | { op: 'move_node'; id: string; x: number; y: number }
-  | { op: 'resize_node'; id: string; w: number; h: number }
+  | { op: 'resize_node'; id: string; w: number; h: number; x?: number; y?: number }
   | { op: 'remove_node'; id: string }
   | { op: 'add_edge'; id: string; source: string; target: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
   | { op: 'update_edge'; id: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
   | { op: 'remove_edge'; id: string }
-  | { op: 'add_zone'; id: string; label: string; x: number; y: number; w: number; h: number; parent?: string | null; meta?: string; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; cutout?: ZoneCutout | null; points?: [number, number][] | null }
-  | { op: 'update_zone'; id: string; label?: string; meta?: string; parent?: string | null; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; cutout?: ZoneCutout | null; points?: [number, number][] | null; x?: number; y?: number; w?: number; h?: number }
+  | { op: 'add_zone'; id: string; label: string; x: number; y: number; w: number; h: number; parent?: string | null; meta?: string; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; fontSize?: number; cutout?: ZoneCutout | null; points?: [number, number][] | null }
+  | { op: 'update_zone'; id: string; label?: string; meta?: string; parent?: string | null; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; fontSize?: number | null; cutout?: ZoneCutout | null; points?: [number, number][] | null; x?: number; y?: number; w?: number; h?: number }
   | { op: 'move_zone'; id: string; dx: number; dy: number }
   | { op: 'resize_zone'; id: string; w: number; h: number; x?: number; y?: number }
   | { op: 'remove_zone'; id: string }
@@ -366,6 +577,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
             status: op.status && op.status !== 'default' ? op.status : undefined,
             icon: op.icon || undefined,
             align: op.align,
+            fontSize: clampFontSize(op.fontSize),
             x, y, w, h, pinned: false, zone: op.zone ?? null,
           });
           break;
@@ -380,6 +592,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.status !== undefined) n.status = op.status === 'default' ? undefined : op.status;
           if (op.icon !== undefined) n.icon = op.icon || undefined;
           if (op.align !== undefined) n.align = op.align;
+          if (op.fontSize !== undefined) n.fontSize = clampFontSize(op.fontSize);
           if (op.w !== undefined) n.w = Math.max(MIN_NODE_W, snap4(op.w));
           if (op.h !== undefined) n.h = Math.max(MIN_NODE_H, snap4(op.h));
           if (op.zone !== undefined) n.zone = op.zone;
@@ -394,6 +607,8 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
         case 'resize_node': {
           const n = cur.nodes.find(n => n.id === op.id);
           if (!n) throw new Error(`node ${op.id} missing`);
+          if (op.x !== undefined) n.x = snap4(op.x);
+          if (op.y !== undefined) n.y = snap4(op.y);
           n.w = Math.max(MIN_NODE_W, snap4(op.w));
           n.h = Math.max(MIN_NODE_H, snap4(op.h));
           n.pinned = true;
@@ -452,6 +667,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
             icon: op.icon || undefined,
             style: op.style && op.style !== 'default' ? op.style : undefined,
             align: op.align,
+            fontSize: clampFontSize(op.fontSize),
             cutout,
             points,
             x: snap4(op.x), y: snap4(op.y),
@@ -467,6 +683,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.icon !== undefined) z.icon = op.icon || undefined;
           if (op.style !== undefined) z.style = op.style === 'default' ? undefined : op.style;
           if (op.align !== undefined) z.align = op.align;
+          if (op.fontSize !== undefined) z.fontSize = clampFontSize(op.fontSize);
           if (op.parent !== undefined) {
             if (op.parent === z.id) throw new Error('zone cannot parent itself');
             if (op.parent && descendantZoneIds(cur.zones, z.id).has(op.parent)) throw new Error('cyclic zone parent');
@@ -567,7 +784,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         const n = before.nodes.find(n => n.id === op.id);
         if (n) inv.push({
           op: 'add_node', id: n.id, label: n.label, sublabel: n.sublabel, tag: n.tag,
-          role: n.role, status: n.status, icon: n.icon, align: n.align,
+          role: n.role, status: n.status, icon: n.icon, align: n.align, fontSize: n.fontSize,
           x: n.x, y: n.y, w: n.w, h: n.h, zone: n.zone,
         });
         curEdges(before, op.id).forEach(e => inv.push({
@@ -590,7 +807,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         const z = before.zones.find(z => z.id === op.id);
         if (z) inv.push({
           op: 'add_zone', id: z.id, label: z.label, meta: z.meta, parent: z.parent,
-          icon: z.icon, style: z.style, align: z.align, cutout: z.cutout, points: z.points,
+          icon: z.icon, style: z.style, align: z.align, fontSize: z.fontSize, cutout: z.cutout, points: z.points,
           x: z.x, y: z.y, w: z.w, h: z.h,
         });
         curEdges(before, op.id).forEach(e => inv.push({
@@ -607,7 +824,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
       }
       case 'resize_node': {
         const n = before.nodes.find(n => n.id === op.id);
-        if (n) inv.push({ op: 'resize_node', id: op.id, w: n.w, h: n.h });
+        if (n) inv.push({ op: 'resize_node', id: op.id, x: n.x, y: n.y, w: n.w, h: n.h });
         break;
       }
       case 'update_node': {
@@ -615,7 +832,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         if (n) inv.push({
           op: 'update_node', id: op.id, label: n.label, sublabel: n.sublabel ?? '',
           tag: n.tag ?? '', role: n.role, status: n.status ?? 'default',
-          icon: n.icon ?? '', align: n.align, w: n.w, h: n.h, zone: n.zone,
+          icon: n.icon ?? '', align: n.align, fontSize: n.fontSize ?? null, w: n.w, h: n.h, zone: n.zone,
         });
         break;
       }
@@ -632,7 +849,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         if (z) inv.push({
           op: 'update_zone', id: op.id, label: z.label, meta: z.meta ?? '',
           parent: z.parent ?? null, icon: z.icon ?? '', style: z.style ?? 'default',
-          align: z.align, cutout: z.cutout ?? null, points: z.points ?? null,
+          align: z.align, fontSize: z.fontSize ?? null, cutout: z.cutout ?? null, points: z.points ?? null,
           x: z.x, y: z.y, w: z.w, h: z.h,
         });
         break;

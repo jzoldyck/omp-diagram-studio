@@ -24,7 +24,7 @@ export const LIGHT_SKIN: Skin = {
   zoneFill: 'rgba(45,49,66,0.02)', zoneStroke: 'rgba(45,49,66,0.18)',
   fonts: {
     serif: "'Instrument Serif', 'Noto Serif', serif",
-    sans: "'Geist', 'Noto Sans KR', 'Noto Sans TC', system-ui, sans-serif",
+    sans: "'Geist', 'Noto Sans Thai', 'Noto Sans KR', 'Noto Sans TC', system-ui, sans-serif",
     mono: "'Geist Mono', ui-monospace, monospace",
   },
 };

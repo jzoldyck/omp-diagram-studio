@@ -37,6 +37,7 @@
             "default": "default"
           },
           "align": { "enum": ["left", "right"], "default": "left" },
+          "fontSize": { "type": "number", "minimum": 8, "maximum": 24 },
           "cutout": {
             "type": ["object", "null"],
             "required": ["corner", "w", "h"],
@@ -80,6 +81,7 @@
           },
           "icon": { "type": "string", "maxLength": 24 },
           "align": { "enum": ["center", "left"], "default": "center" },
+          "fontSize": { "type": "number", "minimum": 8, "maximum": 24 },
           "x": { "type": "number" }, "y": { "type": "number" },
           "w": { "type": "number" }, "h": { "type": "number" },
           "pinned": { "type": "boolean", "default": false },

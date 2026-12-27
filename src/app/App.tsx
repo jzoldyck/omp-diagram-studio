@@ -49,7 +49,7 @@ export function App() {
   const [ompStatus, setOmpStatus] = useState<'idle' | 'thinking' | 'error' | 'done'>('idle');
   const [ompMsg, setOmpMsg] = useState('');
   const [pendingOps, setPendingOps] = useState<GraphOp[]>([]);
-  const [sessionMode, setSessionMode] = useState<'fresh' | 'orca' | 'omp-resume'>('fresh');
+  const [sessionMode, setSessionMode] = useState<'fresh' | 'orca' | 'omp-fork'>('fresh');
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [disabledOps, setDisabledOps] = useState<Set<number>>(new Set());
   const [elapsed, setElapsed] = useState(0);
@@ -366,7 +366,7 @@ export function App() {
   const budget = useMemo(() => budgetWarnings(ir), [ir]);
 
   // ---- omp flow ----
-  const askOmp = useCallback(async (instruction: string, files: string[], mode?: 'fresh' | 'orca' | 'omp-resume', sid?: string | null) => {
+  const askOmp = useCallback(async (instruction: string, files: string[], mode?: 'fresh' | 'orca' | 'omp-fork', sid?: string | null) => {
     const effMode = mode ?? sessionMode;
     const effSid = sid ?? sessionId;
     setOmpStatus('thinking');
@@ -578,6 +578,7 @@ export function App() {
     'Redraw this diagram to the diagram-design editorial spec (human-in-the-loop: I will review your proposed ops before applying).',
     'Keep every node/zone/edge id and pinned:true positions; never delete elements the story needs.',
     'Zoning: if more than 9 nodes, every node sits in a labeled zone (2-4 top-level zones, nesting up to depth 6); collapse leaf clusters that do not carry the story.',
+    'Proportional sizing & typography: vary node w/h by role and container grid (tall anchor actors spanning target zones, full-width spanning nodes above 2-up/3-up sibling columns, compact 36-44px stacked service lists; min 64x32); set optional fontSize (8-24) or omit for smart auto-fit.',
     'Roles input/backend/store/external/focal/security (max 2 focal); statuses active/target/proposed/retiring only where true; tags <=8 chars.',
     `Audience=mixed naming: expand acronyms once; ${detail === 'faithful' ? 'keep technical sublabels/namespaces that change a decision' : 'drop ports/versions unless they change a decision'}; edge labels <=14 chars, plain verbs (verifies/writes/notifies).`,
     `Respect the ${detail} detail budget (${lim.nodes} nodes / ${lim.edges} arrows); if over, apply the degrade ladder: decorative -> exact duplicates -> leaf clusters -> degree-1 sinks -> split overview+detail.`,
@@ -766,7 +767,7 @@ export function App() {
                 ['drag node/zone', 'move (drop auto-pins ◉)'],
                 ['right port dot', 'drag edge port→port'],
                 ['double-click', 'inline rename'],
-                ['corner dot (selected)', 'resize'],
+                ['corners & edges (selected)', '8-handle resize (width/height/both + live px badge)'],
               ]],
             ] as [string, [string, string][]][]).map(([section, rows]) => (
               <div key={section} style={{ marginBottom: 10 }}>

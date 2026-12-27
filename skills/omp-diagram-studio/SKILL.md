@@ -3,7 +3,7 @@ name: omp-diagram-studio
 description: Co-edit local editorial and enterprise nested architecture diagrams live in omp-diagram-studio via structured JSON graph patches (/api/ir, /api/ir/patch, /api/export) and HTML ADR round-trips (/api/html/open, /api/html/save), fully compatible with the diagram-design skill while preserving human-pinned layouts. Use when the user asks to create, edit, sync, human-in-the-loop refine, or export a diagram in omp-diagram-studio or patch an SVG diagram inside an HTML ADR document.
 license: MIT
 metadata:
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 
 # omp-diagram-studio
@@ -96,16 +96,16 @@ curl -fsS -X POST "${STUDIO_URL:-http://127.0.0.1:4177}/api/ir/patch" \
 
 ### Allowed `GraphOp` vocabulary
 
-- `add_node`: `{ op, id, label, sublabel?, tag?, role?, status?, icon?, align?, x?, y?, w?, h?, zone? }`
-- `update_node`: `{ op, id, label?, sublabel?, tag?, role?, status?, icon?, align?, w?, h?, zone? }`
+- `add_node`: `{ op, id, label, sublabel?, tag?, role?, status?, icon?, align?, fontSize?, x?, y?, w?, h?, zone? }`
+- `update_node`: `{ op, id, label?, sublabel?, tag?, role?, status?, icon?, align?, fontSize?, w?, h?, zone? }` (`fontSize`: 8–24 px, or `null` for smart auto-fit)
 - `move_node`: `{ op, id, x, y }`
-- `resize_node`: `{ op, id, w, h }`
+- `resize_node`: `{ op, id, w, h, x?, y? }` (min 64×32, 4px grid)
 - `remove_node`: `{ op, id }`
 - `add_edge`: `{ op, id, source, target, label?, style?, bidirectional?, sourceDir?, targetDir? }` (`source`/`target` can be a node ID **or** a zone ID)
 - `update_edge`: `{ op, id, label?, style?, bidirectional?, sourceDir?, targetDir? }`
 - `remove_edge`: `{ op, id }`
-- `add_zone`: `{ op, id, label, x, y, w, h, parent?, meta?, icon?, style?, align?, cutout?, points? }` (nested containers up to depth 6; use `cutout: { corner: "top-left"|"top-right"|"bottom-left"|"bottom-right", w, h }` for seamless L-shaped containers `┘ └ ┐ ┌`, or `points: [[x,y],...]` for arbitrary closed orthogonal polygons)
-- `update_zone`: `{ op, id, label?, meta?, parent?, icon?, style?, align?, cutout?, points?, x?, y?, w?, h? }`
+- `add_zone`: `{ op, id, label, x, y, w, h, parent?, meta?, icon?, style?, align?, fontSize?, cutout?, points? }` (nested containers up to depth 6; use `cutout: { corner: "top-left"|"top-right"|"bottom-left"|"bottom-right", w, h }` for seamless L-shaped containers `┘ └ ┐ ┌`, or `points: [[x,y],...]` for arbitrary closed orthogonal polygons)
+- `update_zone`: `{ op, id, label?, meta?, parent?, icon?, style?, align?, fontSize?, cutout?, points?, x?, y?, w?, h? }`
 - `move_zone`: `{ op, id, dx, dy }` (moves zone + all nested child zones and nodes together)
 - `resize_zone`: `{ op, id, w, h, x?, y? }`
 - `remove_zone`: `{ op, id }`
@@ -120,7 +120,7 @@ curl -fsS -X POST "${STUDIO_URL:-http://127.0.0.1:4177}/api/ir/patch" \
 - **Icons** (monochrome `diagram-design` set): `user`, `users`, `admin`, `robot`, `lock`, `shield`, `key`, `cloud`, `server`, `vm`, `container`, `pod`, `database`, `queue`, `cache`, `gateway`, `firewall`, `api`, `pipeline`, `git-branch`, `monitoring`, `azure`, `aws`, `github`, `docker`, `kubernetes`, `directory`
 - **Detail budget (`meta.detail`)**: `balanced` (≤9 nodes, ≤12 edges, ≤3 zones), `faithful` (≤24 nodes, ≤32 edges, nested zoned enterprise architectures per `diagram-design/references/output-spec.md`), `simplified` (≤7 nodes, ≤9 edges)
 - **Preserve pins**: **NEVER** emit `move_node` for any node with `"pinned": true` unless the user explicitly asks to move or re-layout it.
-- **4px grid**: Keep all `x`, `y`, `w`, `h` multiples of 4 and leave ≥32px header room at the top of any zone for its title/meta.
+- **4px grid & proportional sizing**: Keep all `x`, `y`, `w`, `h` multiples of 4 and leave ≥32px header room at the top of any zone for its title/meta. Size boxes proportionally to the diagram's hierarchy and container grid (e.g. tall left-column anchor actors spanning target zones `h=160..300`, full-width spanning nodes inside a zone above 2-up/3-up sibling columns, compact stacked service rows `h=36..44`; minimum node `64×32`, minimum zone `120×72`). Omit `fontSize` for automatic box-aware font scaling, or set `fontSize` (8–24 px) explicitly for visual emphasis.
 
 ## 5. Export standalone HTML / SVG / JSON
 

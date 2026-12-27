@@ -231,7 +231,7 @@ describe('GET /api/sessions', () => {
 });
 
 describe('/api/omp session modes', () => {
-  it('rejects orca/omp-resume modes without a valid sessionId', async () => {
+  it('rejects orca/omp-fork/omp-resume modes without a valid sessionId', async () => {
     if (skipSuite) return;
     const res = await fetch(`${base}/api/omp`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -242,8 +242,13 @@ describe('/api/omp session modes', () => {
     expect(data.error).toContain('sessionId');
     const res2 = await fetch(`${base}/api/omp`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ instruction: 'add a node', sessionMode: 'omp-resume' }),
+      body: JSON.stringify({ instruction: 'add a node', sessionMode: 'omp-fork' }),
     });
     expect(res2.status).toBe(400);
+    const res3 = await fetch(`${base}/api/omp`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ instruction: 'add a node', sessionMode: 'omp-resume' }),
+    });
+    expect(res3.status).toBe(400);
   });
 });

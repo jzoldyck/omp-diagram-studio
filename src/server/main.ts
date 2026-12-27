@@ -18,7 +18,7 @@ import type { DiagramIR, DiagramType } from '../core/ir';
 import { emptyIR } from '../core/ir';
 import { IrStore, resolveIrFile, resolveHtmlFile, isDiagramIR } from './ir-store';
 import { listSessions, validSessionId } from './sessions';
-import { dispatchOrca, spawnOmpResume } from './orca-link';
+import { dispatchOrca, spawnOmpFork } from './orca-link';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..', '..');
@@ -156,11 +156,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, _path: strin
   if (pathOnly === '/api/omp' && req.method === 'POST') {
     let body: unknown;
     try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, JSON.stringify({ error: 'bad JSON' })); }
-    const b = body as { instruction?: string; ir?: unknown; files?: string[]; sessionMode?: string; sessionId?: string };
+    const b = body as { instruction?: string; ir?: unknown; files?: string[]; file?: string; sessionMode?: string; sessionId?: string };
     if (!b || typeof b.instruction !== 'string' || !b.instruction.trim()) return send(res, 400, JSON.stringify({ error: 'instruction required' }));
     const instruction = b.instruction.slice(0, 2000);
     const files = (Array.isArray(b.files) ? b.files : []).map(f => String(f).slice(0, 500));
-    const sessionMode = b.sessionMode === 'orca' || b.sessionMode === 'omp-resume' ? b.sessionMode : 'fresh';
+    const sessionMode = b.sessionMode === 'orca'
+      ? 'orca'
+      : (b.sessionMode === 'omp-fork' || b.sessionMode === 'omp-resume' ? 'omp-fork' : 'fresh');
 
     const ompReq = { instruction, ir: b.ir as never, files: files.length ? files : undefined, workspace: undefined };
     const dir = mkdtempSync(join(tmpdir(), 'omp-bridge-'));
@@ -170,7 +172,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, _path: strin
     // linked Orca session: send → wait → read (or the agent applies the patch live)
     if (sessionMode === 'orca') {
       if (!validSessionId(b.sessionId)) return send(res, 400, JSON.stringify({ error: 'valid sessionId required for sessionMode orca' }));
-      const result = await dispatchOrca(ompReq, b.sessionId!, { liveFile: urlObj.searchParams.get('file') ?? undefined, apiBase: `http://127.0.0.1:${PORT}` });
+      const bodyFile = typeof b.file === 'string' && b.file.trim() ? b.file.trim() : undefined;
+      const liveFile = urlObj.searchParams.get('file') ?? bodyFile;
+      const result = await dispatchOrca(ompReq, b.sessionId!, { liveFile, apiBase: `http://${HOST}:${PORT}` });
       if (result.error) return send(res, 502, JSON.stringify({ error: result.error, mode: 'orca' }));
       if (result.synced) return send(res, 200, JSON.stringify({ ops: [], notes: result.notes, mode: 'orca', synced: true }));
       const v = validatePatch({ ops: result.ops, notes: result.notes });
@@ -185,18 +189,18 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, _path: strin
       return send(res, 200, JSON.stringify({ ops: fix.ops, notes: fix.notes ?? 'fixture mode (omp unavailable)', mode: 'fixture', error: fix.error }));
     }
 
-    if (sessionMode === 'omp-resume') {
-      if (!validSessionId(b.sessionId)) return send(res, 400, JSON.stringify({ error: 'valid sessionId required for sessionMode omp-resume' }));
+    if (sessionMode === 'omp-fork') {
+      if (!validSessionId(b.sessionId)) return send(res, 400, JSON.stringify({ error: 'valid sessionId required for sessionMode omp-fork' }));
       try {
-        const { stdout, code } = await spawnOmpResume(ompReq, b.sessionId!, schemaPath);
-        if (code !== 0) return send(res, 502, JSON.stringify({ error: `omp resume exit ${code}: ${(stdout.slice(-200) || stdout.slice(0, 200))}`, detail: stdout.slice(-300) }));
+        const { stdout, code } = await spawnOmpFork(ompReq, b.sessionId!, schemaPath);
+        if (code !== 0) return send(res, 502, JSON.stringify({ error: `omp fork exit ${code}: ${(stdout.slice(-200) || stdout.slice(0, 200))}`, detail: stdout.slice(-300) }));
         const parsed = extractYieldData(stdout) ?? extractJson(stdout);
-        if (!parsed) return send(res, 502, JSON.stringify({ error: 'omp resume returned no JSON patch', detail: stdout.slice(-300) }));
+        if (!parsed) return send(res, 502, JSON.stringify({ error: 'omp fork returned no JSON patch', detail: stdout.slice(-300) }));
         const { ops, notes, errors } = validatePatch(parsed);
         if (!ops.length && errors.length) return send(res, 422, JSON.stringify({ error: `patch validation failed: ${errors.join('; ')}` }));
         return send(res, 200, JSON.stringify({ ops, notes, error: errors.length ? errors.join('; ') : undefined, mode: 'live' }));
       } catch (e) {
-        return send(res, 504, JSON.stringify({ error: `omp resume failed: ${(e as Error).message}` }));
+        return send(res, 504, JSON.stringify({ error: `omp fork failed: ${(e as Error).message}` }));
       }
     }
 

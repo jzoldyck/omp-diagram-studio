@@ -1,7 +1,7 @@
 /**
  * Linked-session dispatch for ASK OMP:
  *  - 'orca': send the prompt to a linked Orca chat session, wait for its turn, read its reply.
- *  - 'omp-resume': run `omp -p --resume <id> ...`.
+ *  - 'omp-fork': run `omp -p --fork <id> ...` (borrows context safely without mutating the source session).
  */
 import { spawn } from 'node:child_process';
 import { validSessionId } from './sessions';
@@ -32,15 +32,18 @@ function run(cmd: string, args: string[], timeoutMs: number): Promise<{ stdout: 
   return promise;
 }
 
-export function spawnOmpResume(req: OmpRequest, sessionId: string, schemaPath: string): Promise<{ stdout: string; stderr: string; code: number | null; error?: string }> {
+export function spawnOmpFork(req: OmpRequest, sessionId: string, schemaPath: string): Promise<{ stdout: string; stderr: string; code: number | null; error?: string }> {
   const prompt = buildPrompt(req);
   return run('omp', [
     '-p', '--mode', 'json', '--output-schema', schemaPath, '--output-schema-mode', 'permissive',
     '--max-time', '120', '--no-skills', '--no-extensions', '--no-lsp', '--thinking', 'low',
-    '--resume', sessionId,
+    '--fork', sessionId,
     prompt,
   ], 130_000);
 }
+
+/** @deprecated Kept as alias for backwards compatibility; delegates safely to spawnOmpFork. */
+export const spawnOmpResume = spawnOmpFork;
 
 /**
  * Send the structured prompt to a linked Orca session, wait for the turn (bounded),

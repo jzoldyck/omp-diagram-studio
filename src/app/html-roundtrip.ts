@@ -11,7 +11,7 @@
  */
 
 import type { DiagramIR, NodeIR, ZoneIR, EdgeIR, NodeStatus, ZoneStyle, ZoneCutout } from '../core/ir';
-import { snap4, emptyIR, pointInPolygon, zoneHeaderRect } from '../core/ir';
+import { snap4, emptyIR, pointInPolygon, zoneHeaderRect, MIN_NODE_W, MIN_NODE_H, MIN_ZONE_W, MIN_ZONE_H, clampFontSize } from '../core/ir';
 
 export interface HtmlDiagramSummary {
   index: number;
@@ -514,7 +514,7 @@ export function svgToIR(svgMarkup: string, fallbackTitle = 'Imported Architectur
     const r = rawRects[i];
     const tmpZone: ZoneIR = {
       id: rectIds[i], label: '', x: snap4(r.x), y: snap4(r.y),
-      w: Math.max(120, snap4(r.w)), h: Math.max(80, snap4(r.h)),
+      w: Math.max(MIN_ZONE_W, snap4(r.w)), h: Math.max(MIN_ZONE_H, snap4(r.h)),
       cutout: r.cutout, points: r.points,
     };
     const hdr = zoneHeaderRect(tmpZone);
@@ -543,6 +543,10 @@ export function svgToIR(svgMarkup: string, fallbackTitle = 'Imported Architectur
     const dashed = Boolean(r.dash);
     const inferred = inferStatus(r.stroke, r.fill, dashed);
     const style: ZoneStyle | undefined = inferred ?? (dashed ? 'dashed' : undefined);
+    const rawZoneFont = headerTexts[0]?.fontSize;
+    const zoneFontSize = rawZoneFont && Math.round(rawZoneFont) !== 11 && Math.round(rawZoneFont) !== 7
+      ? clampFontSize(rawZoneFont)
+      : undefined;
     const zone: ZoneIR = {
       id: rectIds[i],
       label: label.slice(0, 60),
@@ -550,9 +554,10 @@ export function svgToIR(svgMarkup: string, fallbackTitle = 'Imported Architectur
       parent: tightestZoneParent(i),
       style,
       align,
+      fontSize: zoneFontSize,
       cutout: r.cutout,
       points: r.points,
-      x: snap4(r.x), y: snap4(r.y), w: Math.max(120, snap4(r.w)), h: Math.max(80, snap4(r.h)),
+      x: snap4(r.x), y: snap4(r.y), w: Math.max(MIN_ZONE_W, snap4(r.w)), h: Math.max(MIN_ZONE_H, snap4(r.h)),
     };
     ir.zones.push(zone);
   }
@@ -572,6 +577,10 @@ export function svgToIR(svgMarkup: string, fallbackTitle = 'Imported Architectur
     const sublabel = inside.length > 1 ? inside.slice(1).map(t => t.text).join('\n').slice(0, 240) : undefined;
     const dashed = Boolean(r.dash);
     const status = inferStatus(r.stroke, r.fill, dashed);
+    const rawNodeFont = inside[0]?.fontSize;
+    const nodeFontSize = rawNodeFont && Math.round(rawNodeFont) !== 12
+      ? clampFontSize(rawNodeFont)
+      : undefined;
     const node: NodeIR = {
       id: rectIds[i],
       label: label.slice(0, 80),
@@ -579,8 +588,9 @@ export function svgToIR(svgMarkup: string, fallbackTitle = 'Imported Architectur
       role: 'backend',
       status,
       align: inside.length >= 4 || r.h >= 140 ? 'left' : 'center',
+      fontSize: nodeFontSize,
       x: snap4(r.x), y: snap4(r.y),
-      w: Math.max(80, snap4(r.w)), h: Math.max(48, snap4(r.h)),
+      w: Math.max(MIN_NODE_W, snap4(r.w)), h: Math.max(MIN_NODE_H, snap4(r.h)),
       pinned: true,
       zone: tightestZoneParent(i),
     };
