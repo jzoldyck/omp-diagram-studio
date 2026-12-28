@@ -67,6 +67,28 @@ describe('remaining visual type coverage', () => {
     }
   });
 
+  it('renders tree root and descendants with orthogonal connectors and no diagonals', () => {
+    const svg = renderTypeSvg(typeStarter('tree')!);
+    expect(svg).toContain('data-tree-root="true"');
+    expect(svg).toContain('data-tree-node="root"');
+    expect(svg).toContain('data-tree-node="api"');
+    expect(svg).toContain('data-tree-node="data"');
+    expect(svg).toContain('data-tree-node="edge"');
+    expect(svg).toContain('data-tree-node="ledger"');
+    expect(svg).toContain('data-tree-node="settlement"');
+    expect(svg).toContain('data-tree-edge="api"');
+    expect(svg).toContain('data-tree-edge="data"');
+    expect(svg).toContain('data-tree-edge="edge"');
+    expect(svg).toContain('data-tree-edge="ledger"');
+    expect(svg).toContain('data-tree-edge="settlement"');
+    // Orthogonal connectors use only H/V/Q commands, no diagonal L or straight line between off-axis points.
+    const paths = svg.match(/<path d="[^"]*"/g) ?? [];
+    for (const p of paths) {
+      expect(p).not.toMatch(/L \d+(\.\d+)? \d+(\.\d+)?/);
+    }
+    expect(svg).toContain('data-type-renderer="tree"');
+  });
+
   it('renders swimlane lanes with steps in owning lane and orthogonal cross-lane handoffs', () => {
     const svg = renderTypeSvg(typeStarter('swimlane')!);
     expect(svg).toContain('data-swimlane="design"');

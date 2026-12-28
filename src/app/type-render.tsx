@@ -152,6 +152,50 @@ export function renderTypeSvg(ir: DiagramIR): string {
   } else if (type === 'quadrant') {
     parts.push(`<line x1="640" y1="70" x2="640" y2="500" stroke="${skin.ink}"/><line x1="100" y1="285" x2="1180" y2="285" stroke="${skin.ink}"/><text x="640" y="58" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">IMPACT</text><text x="640" y="520" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">EFFORT</text><text x="88" y="285" text-anchor="end" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">LOW</text><text x="1192" y="285" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">HIGH</text>`);
     ns.slice(0, 12).forEach(n => { parts.push(`<g data-quadrant-item="${esc(n.id)}"><circle cx="${n.x + n.w / 2}" cy="${n.y + n.h / 2}" r="5" fill="${n.role === 'focal' ? skin.accent : skin.ink}"/><text x="${n.x + n.w / 2 + 12}" y="${n.y + n.h / 2 + 4}" fill="${skin.ink}" font-size="11" font-family="${skin.fonts.sans}">${esc(n.label)}</text></g>`); });
+  } else if (type === 'tree') {
+    // Tree grammar: root and descendants with orthogonal parent-to-child connectors, never diagonal.
+    const nodes = ns.slice(0, 15);
+    const root = nodes.find(n => !es.some(e => e.target === n.id)) ?? nodes[0];
+    // Compute depth via BFS from root.
+    const depth = new Map<string, number>();
+    if (root) {
+      depth.set(root.id, 0);
+      const queue = [root.id];
+      while (queue.length) {
+        const id = queue.shift()!;
+        es.filter(e => e.source === id).forEach(e => {
+          if (!depth.has(e.target)) { depth.set(e.target, depth.get(id)! + 1); queue.push(e.target); }
+        });
+      }
+    }
+    // Layout: group by depth, distribute horizontally.
+    const byDepth = new Map<number, typeof nodes>();
+    nodes.forEach(n => {
+      const d = depth.get(n.id) ?? 0;
+      if (!byDepth.has(d)) byDepth.set(d, []);
+      byDepth.get(d)!.push(n);
+    });
+    const positioned = new Map<string, { x: number; y: number }>();
+    byDepth.forEach((levelNodes, d) => {
+      const totalW = 1100, startX = 90;
+      const step = levelNodes.length > 1 ? totalW / (levelNodes.length - 1) : 0;
+      levelNodes.forEach((n, i) => positioned.set(n.id, { x: levelNodes.length > 1 ? startX + i * step : 640, y: 100 + d * 140 }));
+    });
+    // Orthogonal connectors: parent bottom -> vertical -> horizontal -> child top, with rounded corners.
+    es.slice(0, 20).forEach(e => {
+      const sp = positioned.get(e.source), tp = positioned.get(e.target);
+      if (!sp || !tp) return;
+      const sx = sp.x, sy = sp.y + 32, tx = tp.x, ty = tp.y - 32;
+      const midY = (sy + ty) / 2;
+      const d = `M ${sx} ${sy} V ${midY - 8} Q ${sx} ${midY} ${sx + 8} ${midY} H ${tx - 8} Q ${tx} ${midY} ${tx} ${midY + 8} V ${ty}`;
+      parts.push(`<g data-tree-edge="${esc(e.id)}"><path d="${d}" fill="none" stroke="${skin.muted}" stroke-width="1.2" marker-end="url(#arrow)"/></g>`);
+    });
+    // Nodes.
+    nodes.forEach(n => {
+      const p = positioned.get(n.id) ?? { x: n.x, y: n.y };
+      const isRoot = n.id === root?.id;
+      parts.push(`<g data-tree-node="${esc(n.id)}"${isRoot ? ' data-tree-root="true"' : ''}>${box({ ...n, x: p.x - 80, y: p.y - 32, w: 160, h: 64 }, skin, isRoot ? 'tree-root' : 'tree-node')}</g>`);
+    });
   } else if (type === 'loop') {
     const stations = ns.filter(n => n.id !== 'memory').slice(0, 8), hub = ns.find(n => n.id === 'memory') ?? ns[ns.length - 1];
     const cx = 640, cy = 290, radius = 210;
