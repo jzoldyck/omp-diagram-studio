@@ -101,6 +101,36 @@ describe('Hidden snap grid, smart magnetic guides, and post-drop auto-adjust', (
     expect(resized.guides.some(g => g.axis === 'x' && g.pos === 240)).toBe(true);
   });
 
+  it('resize is not trapped when the edge already coincides with another object edge', () => {
+    const { ir } = applyOps(emptyIR('Coincident'), [
+      { op: 'add_node', id: 'a', label: 'Alpha', x: 80, y: 80, w: 160, h: 64 },
+      // B's left edge already coincides with A's right edge (240)
+      { op: 'add_node', id: 'b', label: 'Beta', x: 240, y: 200, w: 160, h: 64 },
+    ]);
+    // Drag B's left edge 10px right (away from the shared edge): must move, not snap back to 240
+    const resized = computeSnapResize({
+      ir, kind: 'node', id: 'b',
+      origX: 240, origY: 200, origW: 160, origH: 64,
+      dx: 10, dy: 0, handle: 'w', minW: 64, minH: 32, gridSize: 16,
+    });
+    expect(resized.x).toBe(256);
+    expect(resized.w).toBe(144);
+  });
+
+  it('moving/resizing a zone is not pulled back to its own original edges', () => {
+    const { ir } = applyOps(emptyIR('Zone Self Anchor'), [
+      { op: 'add_zone', id: 'z1', label: 'Cluster', x: 80, y: 80, w: 320, h: 200 },
+    ]);
+    const moved = computeSnapMove({ ir, kind: 'zone', id: 'z1', rawX: 90, rawY: 80, w: 320, h: 200, gridSize: 16 });
+    expect(moved.x).toBe(96);
+    const resized = computeSnapResize({
+      ir, kind: 'zone', id: 'z1',
+      origX: 80, origY: 80, origW: 320, origH: 200,
+      dx: 10, dy: 0, handle: 'e', minW: 120, minH: 40, gridSize: 16,
+    });
+    expect(resized.w).toBe(336);
+  });
+
   it('finalizeNodeDrop auto-parents into enclosing zone, enforces header/padding clearance, and avoids collisions on grid', () => {
     const { ir } = applyOps(emptyIR('Drop'), [
       { op: 'add_zone', id: 'z1', label: 'Cluster', x: 100, y: 100, w: 400, h: 240 },

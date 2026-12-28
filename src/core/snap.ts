@@ -36,6 +36,9 @@ function collectAnchors(ir: DiagramIR, kind: 'node' | 'zone', movingId: string):
   const xs: Anchor[] = [];
   const ys: Anchor[] = [];
   const skipZones = kind === 'zone' ? descendantZoneIds(ir.zones, movingId) : new Set<string>();
+  // The moving zone itself is not an anchor: its original edges would magnetically
+  // pull a resize/move back to where it started.
+  if (kind === 'zone') skipZones.add(movingId);
   const movingZoneRoot = kind === 'zone' ? ir.zones.find(z => z.id === movingId) : undefined;
 
   for (const n of ir.nodes) {
@@ -177,10 +180,14 @@ export function computeSnapResize(params: {
   const { xs, ys } = altBypass ? { xs: [], ys: [] } : collectAnchors(ir, kind, id);
   const guides: SnapGuide[] = [];
 
-  const matchEdge = (raw: number, anchors: Anchor[]): Anchor | null => {
+  // Skip anchors coincident with the edge's starting position: when a box already
+  // shares an edge with another object, that anchor must not trap the drag — the
+  // edge has to be free to move away (and grid-snap) instead of snapping back.
+  const matchEdge = (raw: number, anchors: Anchor[], origEdge: number): Anchor | null => {
     let bestDist = threshold + 0.001;
     let best: Anchor | null = null;
     for (const a of anchors) {
+      if (a.pos === origEdge) continue;
       const d = Math.abs(raw - a.pos);
       if (d < bestDist) { bestDist = d; best = a; }
     }
@@ -191,7 +198,7 @@ export function computeSnapResize(params: {
 
   if (handle.includes('e')) {
     const rawRight = origX + origW + dx;
-    const hit = matchEdge(rawRight, xs);
+    const hit = matchEdge(rawRight, xs, origX + origW);
     const snappedRight = hit ? snap4(hit.pos) : snapToGrid(rawRight, step);
     w = Math.max(minW, snap4(snappedRight - origX));
     if (hit && origX + w === snap4(hit.pos)) {
@@ -200,7 +207,7 @@ export function computeSnapResize(params: {
   }
   if (handle.includes('w')) {
     const rawLeft = origX + dx;
-    const hit = matchEdge(rawLeft, xs);
+    const hit = matchEdge(rawLeft, xs, origX);
     const snappedLeft = hit ? snap4(hit.pos) : snapToGrid(rawLeft, step);
     const right = origX + origW;
     w = Math.max(minW, snap4(right - snappedLeft));
@@ -211,7 +218,7 @@ export function computeSnapResize(params: {
   }
   if (handle.includes('s')) {
     const rawBottom = origY + origH + dy;
-    const hit = matchEdge(rawBottom, ys);
+    const hit = matchEdge(rawBottom, ys, origY + origH);
     const snappedBottom = hit ? snap4(hit.pos) : snapToGrid(rawBottom, step);
     h = Math.max(minH, snap4(snappedBottom - origY));
     if (hit && origY + h === snap4(hit.pos)) {
@@ -220,7 +227,7 @@ export function computeSnapResize(params: {
   }
   if (handle.includes('n')) {
     const rawTop = origY + dy;
-    const hit = matchEdge(rawTop, ys);
+    const hit = matchEdge(rawTop, ys, origY);
     const snappedTop = hit ? snap4(hit.pos) : snapToGrid(rawTop, step);
     const bottom = origY + origH;
     h = Math.max(minH, snap4(bottom - snappedTop));
