@@ -118,7 +118,7 @@ export function typeStarter(type: DiagramType): DiagramIR | null {
     case 'dp-integration': return starter(type, 'Data platform integration', [
       node('database', 'Databases', 40, 120, { role: 'external', sublabel: 'SQL · MariaDB' }), node('sftp', 'SFTP drops', 40, 240, { role: 'external', sublabel: 'scheduled pulls' }),
       zone('platform', 'Data platform', 260, 80, 680, 360),
-      node('query', 'Trino', 300, 100, { role: 'focal', sublabel: 'federated query', tag: 'SQL', w: 600, h: 56, zone: 'platform' }),
+      node('query', 'Trino', 300, 100, { role: 'focal', sublabel: 'federated query', tag: 'SQL', w: 180, h: 56, zone: 'platform' }),
       node('ingest', 'Apache NiFi', 300, 200, { sublabel: 'flow-based ETL', tag: 'INGEST', w: 180, zone: 'platform' }),
       node('store', 'MinIO', 520, 200, { role: 'focal', sublabel: 'S3 object store', tag: 'STORE', w: 180, zone: 'platform' }),
       node('notebook', 'JupyterLab', 740, 200, { sublabel: 'Python · R', tag: 'NOTEBOOK', w: 180, zone: 'platform' }),
@@ -168,7 +168,7 @@ export function typeStarter(type: DiagramType): DiagramIR | null {
       node('api-pod', 'API pods', 120, 140, { sublabel: 'api-gateway', tag: 'POD', w: 240, h: 100, zone: 'prod' }),
       node('db-primary', 'RDS primary', 480, 140, { role: 'focal', sublabel: 'orders', tag: 'MANAGED', w: 240, h: 100, zone: 'prod' }),
       node('db-standby', 'RDS standby', 480, 320, { sublabel: 'orders-replica', tag: 'MANAGED', w: 240, h: 100, zone: 'prod' }),
-      node('cdn', 'Global CDN', 680, 140, { role: 'external', sublabel: 'static assets', tag: 'CDN', w: 200, h: 100, zone: 'prod' }),
+      node('cdn', 'Global CDN', 120, 320, { role: 'external', sublabel: 'static assets', tag: 'CDN', w: 200, h: 100, zone: 'prod' }),
     ], [edge('https', 'cdn', 'api-pod', 'HTTPS:443', 'link'), edge('sql', 'api-pod', 'db-primary', 'TLS:5432'), edge('replicate', 'db-primary', 'db-standby', 'REPLICATION', 'accent')]);
     case 'dependency': return starter(type, 'Package dependencies', [
       node('app', 'Web application', 400, 80, { role: 'focal' }), node('api', 'API package', 160, 260),

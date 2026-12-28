@@ -1,4 +1,5 @@
-import type { DiagramIR } from '../core/ir';
+import { wrapTextLines, type DiagramIR } from '../core/ir';
+import { pathWithHops, routeAll } from '../core/router';
 import { LIGHT_SKIN, DARK_SKIN, type Skin } from './skin';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -13,7 +14,7 @@ const GRAPH_TYPES: Record<string, true> = {
 export const isGraphBackedType = (type: string) => GRAPH_TYPES[type] === true;
 
 interface Box { id: string; label: string; sublabel?: string; x: number; y: number; w: number; h: number; role: string; tag?: string }
-interface Link { source: string; target: string; label?: string; style?: string; dashed?: boolean }
+interface Link { id?: string; source: string; target: string; label?: string; style?: string; dashed?: boolean }
 
 function box(b: Box, skin: Skin, kind = ''): string {
   const focal = b.role === 'focal';
@@ -21,26 +22,70 @@ function box(b: Box, skin: Skin, kind = ''): string {
   const fill = focal ? skin.accentTint : optional ? skin.zoneFill : skin.paper;
   const stroke = focal ? skin.accent : optional ? skin.muted : skin.ink;
   const cx = b.x + b.w / 2;
-  return `<g data-diagram-node="${esc(b.id)}" data-node-kind="${kind}"><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${focal ? 1.4 : 1}"${optional ? ' stroke-dasharray="4,3"' : ''}/>${b.tag ? `<text x="${b.x + 8}" y="${b.y + 14}" fill="${stroke}" font-size="7" font-family="${skin.fonts.mono}" letter-spacing="0.08em">${esc(b.tag.toUpperCase())}</text>` : ''}<text x="${cx}" y="${b.y + (b.tag ? 34 : 28)}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(b.label)}</text>${b.sublabel ? `<text x="${cx}" y="${b.y + (b.tag ? 50 : 46)}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(b.sublabel)}</text>` : ''}</g>`;
+  const sublines = b.sublabel ? (b.sublabel).split('\n').flatMap(line => wrapTextLines(line, Math.max(1, b.w - 16), 9, 2, true)) : [];
+  return `<g data-diagram-node="${esc(b.id)}" data-node-kind="${kind}"><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${focal ? 1.4 : 1}"${optional ? ' stroke-dasharray="4,3"' : ''}/>${b.tag ? `<text x="${b.x + 8}" y="${b.y + 14}" fill="${stroke}" font-size="7" font-family="${skin.fonts.mono}" letter-spacing="0.08em">${esc(b.tag.toUpperCase())}</text>` : ''}<text x="${cx}" y="${b.y + (b.tag ? 34 : 28)}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(b.label)}</text>${sublines.length ? `<text x="${cx}" y="${b.y + (b.tag ? 50 : 46)}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${sublines.map((line, i) => `<tspan x="${cx}" dy="${i === 0 ? 0 : 12}">${esc(line)}</tspan>`).join('')}</text>` : ''}</g>`;
 }
 
-function link(l: Link, boxes: Box[], skin: Skin, index: number): string {
-  const s = boxes.find(b => b.id === l.source), t = boxes.find(b => b.id === l.target);
+function routedLinks(ir: DiagramIR, skin: Skin): string {
+  const { routes } = routeAll(ir);
+  return ir.edges.map(e => {
+    const route = routes.get(e.id);
+    if (!route?.d) return '';
+    const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+    const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+    const dash = e.style === 'dashed' || route.dashedTransit ? ' stroke-dasharray="4,3"' : '';
+    const label = e.label ?? '';
+    const mask = route.labelMask, textPos = route.labelTextPos;
+    return `<g data-diagram-edge="${esc(e.id)}"><path d="${pathWithHops(route)}" fill="none" stroke="${color}" stroke-width="1.2"${dash} marker-end="url(#${marker})"/>${label && mask && textPos ? `<rect x="${mask.x}" y="${mask.y}" width="${mask.w}" height="${mask.h}" fill="${skin.paper}"/><text x="${textPos.x}" y="${textPos.y}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label.toUpperCase())}</text>` : ''}</g>`;
+  }).join('');
+}
+
+function schemaLink(e: Link, nodes: Box[], skin: Skin, index: number): string {
+  const s = nodes.find(n => n.id === e.source), t = nodes.find(n => n.id === e.target);
   if (!s || !t) return '';
-  const sx = s.x + s.w / 2, sy = s.y + s.h / 2, tx = t.x + t.w / 2, ty = t.y + t.h / 2;
-  let d = '';
-  if (Math.abs(sx - tx) < 1) d = `M ${sx} ${sy + (ty > sy ? s.h / 2 : -s.h / 2)} V ${ty + (ty > sy ? -t.h / 2 : t.h / 2)}`;
-  else if (Math.abs(sy - ty) < 1) d = `M ${sx + (tx > sx ? s.w / 2 : -s.w / 2)} ${sy} H ${tx + (tx > sx ? -t.w / 2 : t.w / 2)}`;
-  else {
-    const verticalFirst = Math.abs(tx - sx) > Math.abs(ty - sy);
-    const midX = sx + (tx - sx) / 2, midY = sy + (ty - sy) / 2;
-    d = verticalFirst
-      ? `M ${sx} ${sy + Math.sign(ty - sy) * s.h / 2} V ${midY} H ${tx} V ${ty - Math.sign(ty - sy) * t.h / 2}`
-      : `M ${sx + Math.sign(tx - sx) * s.w / 2} ${sy} H ${midX} V ${ty} H ${tx - Math.sign(tx - sx) * t.w / 2}`;
+  const sourceRows = (s.sublabel ?? '').split('\n').filter(Boolean);
+  const targetRows = (t.sublabel ?? '').split('\n').filter(Boolean);
+  const sourceRow = Math.max(0, sourceRows.findIndex(r => /FK|→/.test(r)));
+  const targetRow = Math.max(0, targetRows.findIndex(r => /PK|#/.test(r)));
+  const rowSy = s.y + 58 + sourceRow * 24;
+  const rowTy = t.y + 58 + targetRow * 24;
+  const horizontal = Math.abs(t.x + t.w / 2 - (s.x + s.w / 2)) >= Math.abs(t.y + t.h / 2 - (s.y + s.h / 2));
+  let sx: number, sy: number, tx: number, ty: number, d: string, labelX: number, labelY: number;
+  if (horizontal) {
+    const sourceOnRight = s.x > t.x;
+    sx = sourceOnRight ? s.x : s.x + s.w;
+    tx = sourceOnRight ? t.x + t.w : t.x;
+    sy = rowSy;
+    ty = rowTy;
+    const midX = (sx + tx) / 2;
+    const direction = tx >= sx ? 1 : -1;
+    d = Math.abs(ty - sy) < 1
+      ? `M ${sx} ${sy} H ${tx}`
+      : `M ${sx} ${sy} H ${midX - 8 * direction} Q ${midX} ${sy} ${midX} ${sy + 8 * Math.sign(ty - sy)} V ${ty - 8 * Math.sign(ty - sy)} Q ${midX} ${ty} ${midX + 8 * direction} ${ty} H ${tx}`;
+    labelX = midX;
+    labelY = Math.min(sy, ty) - 9;
+  } else {
+    const forward = t.y + t.h / 2 >= s.y + s.h / 2;
+    sx = s.x + s.w / 2;
+    tx = t.x + t.w / 2;
+    sy = forward ? s.y + s.h : s.y;
+    ty = forward ? t.y : t.y + t.h;
+    const midY = (sy + ty) / 2;
+    const direction = ty >= sy ? 1 : -1;
+    d = Math.abs(tx - sx) < 1
+      ? `M ${sx} ${sy} V ${ty}`
+      : `M ${sx} ${sy} V ${midY - 8 * direction} Q ${sx} ${midY} ${sx + 8 * Math.sign(tx - sx)} ${midY} H ${tx - 8 * Math.sign(tx - sx)} Q ${tx} ${midY} ${tx} ${midY + 8 * direction} V ${ty}`;
+    labelX = (sx + tx) / 2;
+    labelY = midY - 9;
   }
-  const color = l.style === 'accent' ? skin.accent : l.style === 'link' ? skin.link : skin.muted;
-  const marker = l.style === 'accent' ? 'arrow-accent' : l.style === 'link' ? 'arrow-link' : 'arrow';
-  return `<g data-diagram-edge="${index}"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.2"${l.dashed || l.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/>${l.label ? `<rect x="${(sx + tx) / 2 - l.label.length * 3 - 4}" y="${(sy + ty) / 2 - 16}" width="${l.label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${(sy + ty) / 2 - 7}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(l.label.toUpperCase())}</text>` : ''}</g>`;
+  const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+  const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+  const label = e.label ?? '';
+  if (!horizontal && Math.abs(tx - sx) < 1) {
+    labelX = sx + 12 + label.length * 3;
+    labelY = (sy + ty) / 2 + 3;
+  }
+  return `<g data-schema-edge="${esc(e.id ?? String(index))}"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/>${label ? `<rect x="${labelX - label.length * 3 - 4}" y="${labelY - 9}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${labelX}" y="${labelY}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text>` : ''}</g>`;
 }
 
 /** Type-specific SVG for structural types whose geometry is not a free-form graph. */
@@ -49,7 +94,6 @@ export function renderTypeSvg(ir: DiagramIR): string {
   const width = 1280, height = 560;
   const titleId = 'type-title', descId = 'type-desc';
   const ns = ir.nodes, es = ir.edges;
-  const boxes: Box[] = ns.map(n => ({ ...n }));
   const parts: string[] = [
     `<title id="${titleId}">${esc(ir.meta.title)}</title>`,
     `<desc id="${descId}">${esc(ir.type)} diagram: ${esc(ir.meta.title)}. ${ns.length} editable items and ${es.length} relationships from the saved Diagram IR.</desc>`,
@@ -125,7 +169,8 @@ export function renderTypeSvg(ir: DiagramIR): string {
       const above = i % 2 === 0;
       parts.push(`<g data-timeline-event="${esc(n.id)}"><line x1="${x}" y1="280" x2="${x}" y2="${above ? 220 : 340}" stroke="${skin.ruleSolid}"/><circle cx="${x}" cy="280" r="${n.role === 'focal' ? 6 : 4}" fill="${n.role === 'focal' ? skin.accent : skin.ink}"/><text x="${x}" y="${above ? 200 : 360}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text><text x="${x}" y="${above ? 216 : 376}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(n.sublabel ?? '')}</text></g>`);
     });
-  } else if (type === 'swimlane') {
+  } else if (type === 'swimlane' || type === 'process' || type === 'data-flow') {
+    parts.push(`<g data-${type}-grammar="role-lanes"/>`);
     // Swimlane grammar: labeled horizontal lanes with steps inside owning lane and orthogonal handoffs.
     const lanes = ir.zones.slice(0, 5);
     parts.push(lanes.map(z => `<g data-swimlane="${esc(z.id)}"><rect x="40" y="${z.y}" width="1200" height="${z.h}" rx="4" fill="${skin.zoneFill}" stroke="${skin.zoneStroke}"/><rect x="40" y="${z.y}" width="120" height="${z.h}" fill="${skin.paper2}" stroke="${skin.zoneStroke}"/><text x="100" y="${z.y + z.h / 2 + 4}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(z.label)}</text></g>`).join(''));
@@ -274,7 +319,7 @@ export function renderTypeSvg(ir: DiagramIR): string {
   } else if (type === 'wardley') {
     parts.push(`<line x1="120" y1="80" x2="120" y2="480" stroke="${skin.ruleSolid}"/><line x1="120" y1="480" x2="1180" y2="480" stroke="${skin.ruleSolid}"/>${[400, 680, 960].map(x => `<line x1="${x}" y1="80" x2="${x}" y2="480" stroke="${skin.rule}" stroke-dasharray="4,4"/>`).join('')}<text x="120" y="68" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">VISIBLE TO USER</text><text x="120" y="504" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">INVISIBLE</text>${['GENESIS', 'CUSTOM-BUILT', 'PRODUCT', 'COMMODITY'].map((l, i) => `<text x="${260 + i * 280}" y="520" text-anchor="middle" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${l}</text>`).join('')}`);
     ns.slice(0, 9).forEach(n => parts.push(`<g data-wardley-component="${esc(n.id)}"><circle cx="${n.x + n.w / 2}" cy="${n.y + n.h / 2}" r="6" fill="${n.role === 'focal' ? skin.accentTint : skin.paper}" stroke="${n.role === 'focal' ? skin.accent : skin.ink}"/><text x="${n.x + n.w / 2}" y="${n.y + n.h / 2 - 14}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text></g>`));
-    es.slice(0, 12).forEach((e, i) => parts.push(link(e, boxes, skin, i)));
+    parts.push(routedLinks(ir, skin));
   } else if (type === 'kanban') {
     const columns = ir.zones.length ? ir.zones : [{ id: 'columns', label: 'Board', x: 40, y: 80, w: 1160, h: 400 } as typeof ir.zones[number]];
     columns.slice(0, 5).forEach((z, i) => {
@@ -297,12 +342,13 @@ export function renderTypeSvg(ir: DiagramIR): string {
     stories.slice(0, 12).forEach(n => parts.push(box(n, skin, n.tag === 'RISK' ? 'risk-story' : 'story')));
     parts.push(`<line x1="40" y1="280" x2="1200" y2="280" stroke="${skin.accent}" stroke-width="1.5"/><text x="1200" y="270" text-anchor="end" fill="${skin.accent}" font-size="8" font-family="${skin.fonts.mono}">RELEASE CUT</text>`);
   } else if (type === 'db-schema' || type === 'er' || type === 'uml-class') {
+    parts.push(zones);
+    es.forEach((e, i) => parts.push(schemaLink(e, ns.map(n => ({ ...n, h: Math.max(n.h, 64 + (n.sublabel ?? '').split('\n').filter(Boolean).length * 24) })), skin, i)));
     ns.forEach(n => {
       const rows = (n.sublabel ?? '').split('\n').filter(Boolean);
       const h = Math.max(n.h, 64 + rows.length * 24);
       parts.push(`<g data-${type === 'db-schema' ? 'schema-table' : type === 'er' ? 'er-entity' : 'uml-class'}="${esc(n.id)}"><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${h}" rx="6" fill="${n.role === 'focal' ? skin.accentTint : skin.paper}" stroke="${n.role === 'focal' ? skin.accent : skin.ink}"/><rect x="${n.x}" y="${n.y}" width="${n.w}" height="36" rx="6" fill="${n.role === 'focal' ? skin.accentTint : skin.zoneFill}"/><text x="${n.x + n.w / 2}" y="${n.y + 23}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text>${rows.map((r, i) => `<text x="${n.x + 12}" y="${n.y + 58 + i * 24}" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(r)}</text>`).join('')}</g>`);
     });
-    es.forEach((e, i) => parts.push(link(e, boxes.map(n => ({ ...n, h: Math.max(n.h, 64 + (n.sublabel ?? '').split('\n').filter(Boolean).length * 24) })), skin, i)));
   } else if (type === 'it-current-state') {
     // IT-current-state grammar: legacy phases/flow zones with labeled file handoffs.
     const phases = ir.zones.length ? ir.zones : [
@@ -331,12 +377,56 @@ export function renderTypeSvg(ir: DiagramIR): string {
     });
     placed.forEach(n => parts.push(box(n, skin, n.id === 'shared-drive' ? 'shared-drive-bottleneck' : 'legacy-component')));
     parts.push(`<g data-it-bottleneck="shared-drive"><rect x="360" y="132" width="560" height="24" rx="4" fill="none" stroke="${skin.accent}" stroke-dasharray="4,3"/><text x="640" y="124" text-anchor="middle" fill="${skin.accent}" font-size="8" font-family="${skin.fonts.mono}" letter-spacing="0.08em">SHARED-DRIVE BOTTLENECK · MANUAL FILE HANDOFFS</text></g>`);
+  } else if (type === 'medallion') {
+    const tiers = ns.slice(0, 6), tierW = 172, gap = 16, startX = 40, tierY = 120;
+    parts.push(`<g data-medallion="storage-tiers">`);
+    const placed = tiers.map((n, i) => ({ ...n, x: startX + i * (tierW + gap), y: tierY, w: tierW, h: 120 }));
+    es.forEach(e => {
+      const source = placed.find(n => n.id === e.source), target = placed.find(n => n.id === e.target);
+      if (!source || !target) return;
+      const sx = source.x + source.w / 2, tx = target.x + target.w / 2;
+      const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const label = (e.label ?? '').toUpperCase();
+      const midX = (sx + tx) / 2;
+      parts.push(`<g data-medallion-promotion="${esc(e.id)}"><path d="M ${sx} ${tierY} C ${sx} 40, ${tx} 40, ${tx} ${tierY}" fill="none" stroke="${color}" stroke-width="1.4"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/>${label ? `<text x="${midX}" y="80" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text>` : ''}</g>`);
+    });
+    placed.forEach(n => parts.push(box(n, skin, 'medallion-tier')));
+    parts.push(`</g>`);
+  } else if (type === 'dp-integration') {
+    parts.push(`<g data-dp-integration="sources-platform-consumers">`);
+    parts.push(zones);
+    parts.push(`<g data-dp-integration-links>${routedLinks(ir, skin)}</g>`);
+    ns.forEach(n => parts.push(box(n, skin, n.zone === 'platform' ? 'integration-platform' : 'integration-endpoint')));
+    parts.push(`</g>`);
+  } else if (type === 'deployment') {
+    parts.push(`<g data-deployment="production">`);
+    parts.push(zones);
+    parts.push(`<g data-deployment-links>${routedLinks(ir, skin)}</g>`);
+    ns.forEach(n => parts.push(box(n, skin, 'deployment-node')));
+    parts.push(`</g>`);
+  } else if (type === 'dependency') {
+    parts.push(`<g data-dependency="ranked-graph">`);
+    parts.push(`<g data-dependency-edges>${routedLinks(ir, skin)}</g>`);
+    ns.forEach(n => {
+      const dependents = es.filter(e => e.target === n.id).length;
+      parts.push(`<g data-dependency-node="${esc(n.id)}">${box(n, skin, 'dependency-node')}<text x="${n.x + n.w - 8}" y="${n.y + 14}" text-anchor="end" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${dependents} in</text></g>`);
+    });
+    parts.push(`</g>`);
   } else if (type === 'dp-security-matrix') {
-    const components = ns.filter(n => ['keycloak', 'minio', 'trino'].includes(n.id) || (!['admins', 'engineers', 'consumers', 'full', 'rw', 'select'].includes(n.id) && n.y >= 140));
+    const components = ns.filter(n => ['keycloak', 'minio', 'trino'].includes(n.id));
     const roles = ns.filter(n => ['admins', 'engineers', 'consumers'].includes(n.id));
+    parts.push(`<g data-dp-security-matrix="permission-grid">`);
     roles.forEach((r, i) => parts.push(`<g data-matrix-role="${esc(r.id)}"><rect x="${320 + i * 200}" y="80" width="180" height="64" rx="6" fill="${skin.ink}"/><text x="${410 + i * 200}" y="108" text-anchor="middle" fill="${skin.paper}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(r.label)}</text><text x="${410 + i * 200}" y="126" text-anchor="middle" fill="${skin.paper}" font-size="8" font-family="${skin.fonts.mono}">${esc(r.sublabel ?? '')}</text></g>`));
-    components.forEach((n, i) => parts.push(box({ ...n, y: 180 + i * 80 }, skin, 'matrix-component')));
-    ns.filter(n => ['full', 'rw', 'select'].includes(n.id)).forEach(n => parts.push(box(n, skin, 'matrix-cell')));
+    components.forEach((component, row) => {
+      const y = 180 + row * 80;
+      parts.push(`<g data-matrix-component="${esc(component.id)}"><rect x="40" y="${y}" width="220" height="64" rx="6" fill="${skin.paper}" stroke="${skin.ink}"/><text x="150" y="${y + 28}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(component.label)}</text><text x="150" y="${y + 46}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(component.sublabel ?? '')}</text></g>`);
+      roles.forEach((role, col) => {
+        const value = role.id === 'admins' ? 'Full' : role.id === 'engineers' ? 'R/W' : component.id === 'trino' ? 'SELECT only' : 'Read';
+        parts.push(`<g data-matrix-cell="${esc(component.id)}-${esc(role.id)}" data-node-kind="matrix-cell" data-permission="${esc(value)}"><rect x="${320 + col * 200}" y="${y}" width="180" height="64" rx="6" fill="${value === 'Full' ? skin.accentTint : skin.paper}" stroke="${value === 'SELECT only' ? skin.accent : skin.ruleSolid}"/><text x="${410 + col * 200}" y="${y + 36}" text-anchor="middle" fill="${skin.ink}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(value)}</text></g>`);
+      });
+    });
+    parts.push(`</g>`);
   } else if (type === 'high-level') {
     // High-level grammar: ordered analytics data-stack chevrons with explicit
     // JDBC/write/federated/query/publish connections and deployment/orchestration context.
@@ -378,7 +468,7 @@ export function renderTypeSvg(ir: DiagramIR): string {
     parts.push(`</g>`);
   } else {
     parts.push(zones);
-    es.forEach((e, i) => parts.push(link(e, boxes, skin, i)));
+    parts.push(routedLinks(ir, skin));
     ns.forEach(n => parts.push(box(n, skin)));
   }
   if (!ns.length && !['sequence', 'timeline', 'quadrant', 'loop', 'layer-stack', 'gantt', 'fishbone', 'wardley', 'kanban', 'user-journey', 'story-map', 'dp-security-matrix'].includes(type)) {

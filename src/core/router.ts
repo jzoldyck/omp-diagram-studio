@@ -482,7 +482,7 @@ export function routeAll(ir: DiagramIR, _ctx?: RouteContext): {
       return lb - la;
     });
     if (!segs.length) continue;
-    const labelW = Math.max(24, e.label.length * 6.2 + 12);
+    const labelW = Math.max(24, e.label.length * 6 + 8);
     const labelH = 12;
     let placed = false;
     for (const seg of segs) {

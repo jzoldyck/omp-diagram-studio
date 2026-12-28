@@ -2,6 +2,14 @@
 
 Architecture decisions and tradeoffs. Newest entries at the top of each section.
 
+## D21 — Matrix layout preview does not invent a new permission data contract
+
+**Context (2026-12-29 review).** The `diagram-design` DP security matrix reference requires explicit per-cell values, levels, focal state, colors, and a legend. The existing Diagram IR models nodes, zones, and edges, not matrix cells.
+
+**Decision:** retain the matrix as a read-only starter layout preview and document that its demo values are not a general editable cell-data implementation. Do not misuse edges as hidden permission data or add connectors, which the type reference forbids. A full matrix implementation needs a separate IR/editor contract.
+
+**Consequences:** all 41 types have rendering or starter coverage, but full parametric parity is not claimed. This remains an explicit limitation in README.md and ISSUES.md.
+
 ## D20 — Structural type coverage uses dedicated SVG plus explicit graph starters
 
 **Context (2026-12-29 follow-up).** The remaining 30 non-chart types previously fell through to the generic graph canvas without type-specific visual grammar.

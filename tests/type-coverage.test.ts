@@ -4,6 +4,7 @@ import { renderSVG } from '../src/app/export';
 import { GRAPH_BACKED_TYPES, typeStarter } from '../src/app/type-starters';
 import { isChartType } from '../src/app/chart-render';
 import { isGraphBackedType, renderTypeSvg } from '../src/app/type-render';
+import { routeAll, verifyGeometry } from '../src/core/router';
 
 const graphTypes = GRAPH_BACKED_TYPES.filter(type => !['architecture', 'flowchart', 'nested'].includes(type));
 
@@ -237,6 +238,65 @@ describe('remaining visual type coverage', () => {
     for (const p of paths) {
       expect(p).not.toMatch(/L \d+(\.\d+)? \d+(\.\d+)?/);
     }
+  });
+
+  it('renders remaining structural grammar without generic fallback', () => {
+    const expectations: Record<string, string> = {
+      process: 'data-process-grammar',
+      medallion: 'data-medallion=',
+      'data-flow': 'data-data-flow-grammar',
+      'dp-integration': 'data-dp-integration=',
+      deployment: 'data-deployment=',
+      dependency: 'data-dependency=',
+    };
+    for (const [type, marker] of Object.entries(expectations)) {
+      const svg = renderTypeSvg(typeStarter(type as DiagramType)!);
+      expect(svg).toContain(marker);
+    }
+    const schema = renderTypeSvg(typeStarter('db-schema')!);
+    expect(schema).toContain('data-schema-edge="customer-fk"');
+  });
+
+  it('routes structural connectors orthogonally between node edges', () => {
+    for (const type of ['deployment', 'dp-integration', 'dependency'] as DiagramType[]) {
+      const ir = typeStarter(type)!;
+      const { routes } = routeAll(ir);
+      expect(verifyGeometry(ir, routes), type).toEqual([]);
+      expect(renderTypeSvg(ir)).toContain(`data-type-renderer="${type}"`);
+    }
+    const schema = typeStarter('db-schema')!;
+    const schemaSvg = renderTypeSvg(schema);
+    expect(schemaSvg).toContain('data-schema-edge="customer-fk"');
+    expect(schemaSvg).not.toContain(' L ');
+    expect(schemaSvg).toContain('data-diagram-zone="public"');
+    const vertical = typeStarter('db-schema')!;
+    vertical.nodes.find(n => n.id === 'orders')!.y = 360;
+    const verticalSvg = renderTypeSvg(vertical);
+    expect(verticalSvg).toContain('data-schema-edge="customer-fk"');
+    expect(verticalSvg).not.toContain('NaN');
+    expect(verticalSvg).not.toContain('undefined');
+    expect(verticalSvg).not.toContain(' L ');
+    expect(verticalSvg.indexOf('data-schema-edge="customer-fk"')).toBeLessThan(verticalSvg.indexOf('data-schema-table="customers"'));
+    const deployment = renderTypeSvg(typeStarter('deployment')!);
+    expect(deployment.indexOf('data-deployment-links')).toBeLessThan(deployment.indexOf('data-diagram-node="api-pod"'));
+    const integration = renderTypeSvg(typeStarter('dp-integration')!);
+    expect(integration.indexOf('data-dp-integration-links')).toBeLessThan(integration.indexOf('data-diagram-node="database"'));
+  });
+
+  it('keeps structural edge labels visible and renders medallion promotion arcs', () => {
+    const integration = typeStarter('dp-integration')!;
+    expect(routeAll(integration).violations).toEqual([]);
+    const integrationSvg = renderTypeSvg(integration);
+    for (const edge of integration.edges) {
+      if (edge.label) expect(integrationSvg).toContain(`>${edge.label.toUpperCase()}</text>`);
+    }
+    const medallionSvg = renderTypeSvg(typeStarter('medallion')!);
+    expect(medallionSvg).toContain('data-medallion-promotion="remove"');
+    expect(medallionSvg).toContain('>PII REMOVE</text>');
+    expect(medallionSvg).toContain('>AGGREGATE</text>');
+    expect(medallionSvg).toContain('>LIFECYCLE</text>');
+    expect(medallionSvg).toContain('>CSV · Parquet</tspan>');
+    expect(medallionSvg).toContain('>business indicators</tspan>');
   });
 
   it('handles empty and malformed relationship data without fake nodes', () => {
