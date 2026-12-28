@@ -2,15 +2,23 @@
 
 Architecture decisions and tradeoffs. Newest entries at the top of each section.
 
+## D20 — Structural type coverage uses dedicated SVG plus explicit graph starters
+
+**Context (2026-12-29 follow-up).** The remaining 30 non-chart types previously fell through to the generic graph canvas without type-specific visual grammar.
+
+**Decision:** add dedicated structural SVG rendering for 27 types, retain the editable graph canvas for `architecture`, `flowchart`, and `nested`, and provide explicit starters for graph-backed types when selection occurs on an empty diagram. Existing content and pinned positions are never rewritten by type selection.
+
+**Limits:** structural previews are read-only. The implementation covers the core visual grammar of each type but not every advanced parametric feature in the type references. All 41 types therefore have verified rendering or explicit starter coverage, not a claim of complete feature parity with every reference.
+
 ## D19 — Chart coverage is explicit, not a claim of 41 renderers
 
 **Context (2026-12-29 review follow-up).** The first chart pass used generic shapes for 11 chart types and did not provide accessible chart descriptions. That was not sufficient for diagram-design fidelity.
 
-**Decision:** `DIAGRAM_TYPES` declares all 41 visual types for selection/metadata, but only the 11 numeric chart types have dedicated SVG rendering. The remaining 30 types still use the editable graph canvas and are not claimed as fully rendered diagram-design types.
+**Decision:** `DIAGRAM_TYPES` declares all 41 visual types. The 11 numeric chart types use dedicated SVG rendering; the structural coverage is recorded in D20.
 
 **Chart renderer requirements:** numeric values come only from `meta.series`; empty data shows an explicit message; SVG includes `<title>` and `<desc>`; radar uses polygon grid rings and polar uses circular rings with value rays/markers; waterfall uses signed running totals; heatmap uses row/column/value bindings; treemap includes `data-share`; pyramid uses proportional trapezoids; Sankey uses filled ribbons.
 
-**Consequences:** full 41-type renderer support remains incomplete. The UI and documentation must not describe the selector alone as proof of complete visual-type coverage.
+**Consequences:** chart and structural coverage are verified separately; advanced type-reference features remain documented limitations.
 
 ## D17 — 41-type coverage: extend the existing IR graph, do not build 41 renderers
 

@@ -1,0 +1,165 @@
+import type { DiagramIR } from '../core/ir';
+import { LIGHT_SKIN, DARK_SKIN, type Skin } from './skin';
+
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const GRAPH_TYPES: Record<string, true> = {
+  architecture: true, 'it-current-state': true, flowchart: true, sequence: true, 'state-machine': true,
+  er: true, timeline: true, swimlane: true, quadrant: true, loop: true, nested: true, tree: true,
+  'org-chart': true, 'layer-stack': true, gantt: true, 'high-level': true, process: true, medallion: true,
+  'data-flow': true, 'dp-integration': true, 'dp-security-matrix': true, fishbone: true, wardley: true,
+  kanban: true, 'user-journey': true, deployment: true, dependency: true, 'uml-class': true,
+  'story-map': true, 'db-schema': true,
+};
+export const isGraphBackedType = (type: string) => GRAPH_TYPES[type] === true;
+
+interface Box { id: string; label: string; sublabel?: string; x: number; y: number; w: number; h: number; role: string; tag?: string }
+interface Link { source: string; target: string; label?: string; style?: string; dashed?: boolean }
+
+function box(b: Box, skin: Skin, kind = ''): string {
+  const focal = b.role === 'focal';
+  const optional = b.role === 'external' || b.role === 'optional';
+  const fill = focal ? skin.accentTint : optional ? skin.zoneFill : skin.paper;
+  const stroke = focal ? skin.accent : optional ? skin.muted : skin.ink;
+  const cx = b.x + b.w / 2;
+  return `<g data-diagram-node="${esc(b.id)}" data-node-kind="${kind}"><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${focal ? 1.4 : 1}"${optional ? ' stroke-dasharray="4,3"' : ''}/>${b.tag ? `<text x="${b.x + 8}" y="${b.y + 14}" fill="${stroke}" font-size="7" font-family="${skin.fonts.mono}" letter-spacing="0.08em">${esc(b.tag.toUpperCase())}</text>` : ''}<text x="${cx}" y="${b.y + (b.tag ? 34 : 28)}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(b.label)}</text>${b.sublabel ? `<text x="${cx}" y="${b.y + (b.tag ? 50 : 46)}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(b.sublabel)}</text>` : ''}</g>`;
+}
+
+function link(l: Link, boxes: Box[], skin: Skin, index: number): string {
+  const s = boxes.find(b => b.id === l.source), t = boxes.find(b => b.id === l.target);
+  if (!s || !t) return '';
+  const sx = s.x + s.w / 2, sy = s.y + s.h / 2, tx = t.x + t.w / 2, ty = t.y + t.h / 2;
+  let d = '';
+  if (Math.abs(sx - tx) < 1) d = `M ${sx} ${sy + (ty > sy ? s.h / 2 : -s.h / 2)} V ${ty + (ty > sy ? -t.h / 2 : t.h / 2)}`;
+  else if (Math.abs(sy - ty) < 1) d = `M ${sx + (tx > sx ? s.w / 2 : -s.w / 2)} ${sy} H ${tx + (tx > sx ? -t.w / 2 : t.w / 2)}`;
+  else {
+    const verticalFirst = Math.abs(tx - sx) > Math.abs(ty - sy);
+    const midX = sx + (tx - sx) / 2, midY = sy + (ty - sy) / 2;
+    d = verticalFirst
+      ? `M ${sx} ${sy + Math.sign(ty - sy) * s.h / 2} V ${midY} H ${tx} V ${ty - Math.sign(ty - sy) * t.h / 2}`
+      : `M ${sx + Math.sign(tx - sx) * s.w / 2} ${sy} H ${midX} V ${ty} H ${tx - Math.sign(tx - sx) * t.w / 2}`;
+  }
+  const color = l.style === 'accent' ? skin.accent : l.style === 'link' ? skin.link : skin.muted;
+  const marker = l.style === 'accent' ? 'arrow-accent' : l.style === 'link' ? 'arrow-link' : 'arrow';
+  return `<g data-diagram-edge="${index}"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.2"${l.dashed || l.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/>${l.label ? `<rect x="${(sx + tx) / 2 - l.label.length * 3 - 4}" y="${(sy + ty) / 2 - 16}" width="${l.label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${(sy + ty) / 2 - 7}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(l.label.toUpperCase())}</text>` : ''}</g>`;
+}
+
+/** Type-specific SVG for structural types whose geometry is not a free-form graph. */
+export function renderTypeSvg(ir: DiagramIR): string {
+  const skin: Skin = ir.meta.theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
+  const width = 1280, height = 560;
+  const titleId = 'type-title', descId = 'type-desc';
+  const ns = ir.nodes, es = ir.edges;
+  const boxes: Box[] = ns.map(n => ({ ...n }));
+  const parts: string[] = [
+    `<title id="${titleId}">${esc(ir.meta.title)}</title>`,
+    `<desc id="${descId}">${esc(ir.type)} diagram: ${esc(ir.meta.title)}. ${ns.length} editable items and ${es.length} relationships from the saved Diagram IR.</desc>`,
+    `<defs><marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="${skin.muted}"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="${skin.accent}"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="${skin.link}"/></marker></defs>`,
+    `<rect width="${width}" height="${height}" fill="${skin.paper}"/>`,
+    `<text x="40" y="36" fill="${skin.ink}" font-size="22" font-family="${skin.fonts.serif}">${esc(ir.meta.title)}</text>`,
+  ];
+  const zones = ir.zones.map(z => `<g data-diagram-zone="${esc(z.id)}"><rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="8" fill="${skin.zoneFill}" stroke="${skin.zoneStroke}" stroke-dasharray="${z.style === 'dashed' ? '4,4' : 'none'}"/><text x="${z.x + 12}" y="${z.y + 20}" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}" letter-spacing="0.14em">${esc(z.label.toUpperCase())}</text></g>`).join('');
+  const type = ir.type;
+  if (type === 'sequence') {
+    const actors = ns.slice(0, 5), top = 90, bottom = 500;
+    parts.push(actors.map((a, i) => {
+      const x = 120 + i * (1040 / Math.max(1, actors.length - 1 || 1));
+      return `<g data-sequence-actor="${esc(a.id)}"><rect x="${x - 80}" y="${top - 50}" width="160" height="50" rx="6" fill="${skin.paper}" stroke="${a.role === 'focal' ? skin.accent : skin.ink}"/><text x="${x}" y="${top - 20}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(a.label)}</text><line x1="${x}" y1="${top}" x2="${x}" y2="${bottom}" stroke="${skin.muted}" stroke-dasharray="3,3"/></g>`;
+    }).join(''));
+    es.slice(0, 12).forEach((e, i) => {
+      const si = actors.findIndex(a => a.id === e.source), ti = actors.findIndex(a => a.id === e.target);
+      if (si < 0 || ti < 0) return;
+      const sx = 120 + si * (1040 / Math.max(1, actors.length - 1 || 1)), tx = 120 + ti * (1040 / Math.max(1, actors.length - 1 || 1));
+      const y = top + 50 + i * 42;
+      const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+      parts.push(`<g data-sequence-message="${esc(e.id)}"><path d="M ${sx} ${y} H ${tx}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'})"/><rect x="${(sx + tx) / 2 - e.label!.length * 3 - 4}" y="${y - 17}" width="${e.label!.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${y - 8}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(e.label ?? '')}</text></g>`);
+    });
+  } else if (type === 'timeline') {
+    const events = ns.slice(0, 12).sort((a, b) => a.x - b.x);
+    parts.push(`<line x1="80" y1="280" x2="1200" y2="280" stroke="${skin.ink}" stroke-width="1"/>`);
+    events.forEach((n, i) => {
+      const x = 100 + i * (1080 / Math.max(1, events.length - 1 || 1));
+      const above = i % 2 === 0;
+      parts.push(`<g data-timeline-event="${esc(n.id)}"><line x1="${x}" y1="280" x2="${x}" y2="${above ? 220 : 340}" stroke="${skin.ruleSolid}"/><circle cx="${x}" cy="280" r="${n.role === 'focal' ? 6 : 4}" fill="${n.role === 'focal' ? skin.accent : skin.ink}"/><text x="${x}" y="${above ? 200 : 360}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text><text x="${x}" y="${above ? 216 : 376}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(n.sublabel ?? '')}</text></g>`);
+    });
+  } else if (type === 'quadrant') {
+    parts.push(`<line x1="640" y1="70" x2="640" y2="500" stroke="${skin.ink}"/><line x1="100" y1="285" x2="1180" y2="285" stroke="${skin.ink}"/><text x="640" y="58" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">IMPACT</text><text x="640" y="520" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">EFFORT</text><text x="88" y="285" text-anchor="end" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">LOW</text><text x="1192" y="285" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">HIGH</text>`);
+    ns.slice(0, 12).forEach(n => { parts.push(`<g data-quadrant-item="${esc(n.id)}"><circle cx="${n.x + n.w / 2}" cy="${n.y + n.h / 2}" r="5" fill="${n.role === 'focal' ? skin.accent : skin.ink}"/><text x="${n.x + n.w / 2 + 12}" y="${n.y + n.h / 2 + 4}" fill="${skin.ink}" font-size="11" font-family="${skin.fonts.sans}">${esc(n.label)}</text></g>`); });
+  } else if (type === 'loop') {
+    const stations = ns.filter(n => n.id !== 'memory').slice(0, 8), hub = ns.find(n => n.id === 'memory') ?? ns[ns.length - 1];
+    const cx = 640, cy = 290, radius = 210;
+    parts.push(`<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="${skin.muted}" stroke-width="1.2" marker-end="url(#arrow)"/>`);
+    stations.forEach((n, i) => {
+      const a = -Math.PI / 2 + i * Math.PI * 2 / Math.max(1, stations.length), x = cx + Math.cos(a) * radius, y = cy + Math.sin(a) * radius;
+      if (hub) parts.push(`<line x1="${x}" y1="${y}" x2="${hub.x + hub.w / 2}" y2="${hub.y + hub.h / 2}" stroke="${skin.soft}" stroke-dasharray="5,4"/>`);
+      parts.push(box({ ...n, x: x - 80, y: y - 32, w: 160, h: 64 }, skin, 'loop-station'));
+    });
+    if (hub) parts.push(box({ ...hub, x: cx - 100, y: cy - 44, w: 200, h: 88 }, skin, 'loop-hub'));
+  } else if (type === 'layer-stack' || type === 'gantt') {
+    const items = ns.slice(0, type === 'gantt' ? 12 : 6);
+    if (type === 'layer-stack') items.forEach((n, i) => parts.push(box({ ...n, x: 180, y: 80 + i * 76, w: 920, h: 64 }, skin, 'layer')));
+    else {
+      parts.push(`<line x1="200" y1="80" x2="200" y2="500" stroke="${skin.ruleSolid}"/><text x="40" y="90" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">TASK</text><text x="200" y="70" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">WEEK 1</text><text x="500" y="70" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">WEEK 3</text><text x="800" y="70" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">WEEK 5</text><text x="1100" y="70" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">WEEK 7</text>`);
+      items.forEach((n, i) => parts.push(`<g data-gantt-task="${esc(n.id)}"><text x="40" y="${110 + i * 48}" fill="${skin.ink}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text><rect x="${Math.max(200, n.x)}" y="${92 + i * 48}" width="${Math.max(40, Math.min(400, n.w))}" height="24" rx="4" fill="${n.role === 'focal' ? skin.accentTint : skin.zoneFill}" stroke="${n.role === 'focal' ? skin.accent : skin.muted}"/></g>`));
+    }
+  } else if (type === 'fishbone') {
+    const effect = ns.find(n => n.id === 'effect') ?? ns[ns.length - 1];
+    const categories = ns.filter(n => n.id !== 'effect' && n.tag !== undefined && !['ROOT CAUSE'].includes(n.tag));
+    parts.push(`<line x1="80" y1="290" x2="${effect ? effect.x : 1100}" y2="290" stroke="${skin.ink}" stroke-width="1.2" marker-end="url(#arrow)"/>`);
+    categories.slice(0, 5).forEach((n, i) => {
+      const attach = 800 - i * 150, above = i % 2 === 0;
+      parts.push(`<g data-fishbone-bone="${esc(n.id)}"><line x1="${attach}" y1="290" x2="${attach - 96}" y2="${above ? 122 : 458}" stroke="${n.role === 'focal' ? skin.accent : skin.muted}" stroke-width="1.2"/>${box({ ...n, x: attach - 200, y: above ? 58 : 458, w: 180, h: 64 }, skin, 'fishbone-category')}</g>`);
+    });
+    if (effect) parts.push(box(effect, skin, 'fishbone-effect'));
+    ns.filter(n => !categories.includes(n) && n.id !== effect?.id).slice(0, 6).forEach(n => parts.push(box(n, skin, 'fishbone-subcause')));
+  } else if (type === 'wardley') {
+    parts.push(`<line x1="120" y1="80" x2="120" y2="480" stroke="${skin.ruleSolid}"/><line x1="120" y1="480" x2="1180" y2="480" stroke="${skin.ruleSolid}"/>${[400, 680, 960].map(x => `<line x1="${x}" y1="80" x2="${x}" y2="480" stroke="${skin.rule}" stroke-dasharray="4,4"/>`).join('')}<text x="120" y="68" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">VISIBLE TO USER</text><text x="120" y="504" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">INVISIBLE</text>${['GENESIS', 'CUSTOM-BUILT', 'PRODUCT', 'COMMODITY'].map((l, i) => `<text x="${260 + i * 280}" y="520" text-anchor="middle" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${l}</text>`).join('')}`);
+    ns.slice(0, 9).forEach(n => parts.push(`<g data-wardley-component="${esc(n.id)}"><circle cx="${n.x + n.w / 2}" cy="${n.y + n.h / 2}" r="6" fill="${n.role === 'focal' ? skin.accentTint : skin.paper}" stroke="${n.role === 'focal' ? skin.accent : skin.ink}"/><text x="${n.x + n.w / 2}" y="${n.y + n.h / 2 - 14}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text></g>`));
+    es.slice(0, 12).forEach((e, i) => parts.push(link(e, boxes, skin, i)));
+  } else if (type === 'kanban') {
+    const columns = ir.zones.length ? ir.zones : [{ id: 'columns', label: 'Board', x: 40, y: 80, w: 1160, h: 400 } as typeof ir.zones[number]];
+    columns.slice(0, 5).forEach((z, i) => {
+      const cards = ns.filter(n => n.zone === z.id || (!ir.zones.length && Math.floor(i * ns.length / columns.length) <= ns.indexOf(n) && ns.indexOf(n) < (i + 1) * ns.length / columns.length));
+      parts.push(`<g data-kanban-column="${esc(z.id)}"><rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" fill="${skin.zoneFill}"/><text x="${z.x + 12}" y="${z.y + 24}" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(z.label)}</text><line x1="${z.x}" y1="${z.y + 40}" x2="${z.x + z.w}" y2="${z.y + 40}" stroke="${skin.rule}"/>${cards.slice(0, 4).map((n, j) => box({ ...n, x: z.x + 8, y: z.y + 56 + j * 76, w: z.w - 16, h: 64 }, skin, n.status === 'retiring' ? 'blocked' : 'card')).join('')}</g>`);
+    });
+  } else if (type === 'user-journey') {
+    const stages = ns.filter(n => n.tag === 'STAGE 1' || n.tag === 'STAGE 2' || n.tag === 'STAGE 3' || n.tag === 'STAGE 4' || n.tag === 'STAGE 5').slice(0, 6);
+    const actions = ns.filter(n => n.tag === 'ACTIONS').slice(0, 6);
+    const levels = [220, 300, 380];
+    parts.push(levels.map((y, i) => `<line x1="80" y1="${y}" x2="1200" y2="${y}" stroke="${skin.rule}"/><text x="72" y="${y + 3}" text-anchor="end" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${['HIGH', 'NEUTRAL', 'LOW'][i]}</text>`).join(''));
+    const points = stages.map((_, i) => ({ x: 180 + i * 224, y: levels[Math.min(2, Math.max(0, i === 2 ? 2 : i % 3))] }));
+    parts.push(`<polyline points="${points.map(p => `${p.x},${p.y}`).join(' ')}" fill="none" stroke="${skin.muted}" stroke-width="1.5"/>${points.map((p, i) => `<circle data-journey-sentiment="${esc(stages[i].id)}" cx="${p.x}" cy="${p.y}" r="5" fill="${i === 2 ? skin.accent : skin.muted}"/>`).join('')}`);
+    stages.forEach((n, i) => parts.push(`<text x="${180 + i * 224}" y="${110}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text>`));
+    actions.forEach((n, i) => parts.push(`<text x="${180 + i * 224}" y="480" text-anchor="middle" fill="${skin.ink}" font-size="11" font-family="${skin.fonts.sans}">${esc(n.label)}</text><text x="${180 + i * 224}" y="498" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(n.sublabel ?? '')}</text>`));
+  } else if (type === 'story-map') {
+    const activities = ns.filter(n => (n.tag ?? '').startsWith('ACTIVITY')).slice(0, 5);
+    const stories = ns.filter(n => !activities.includes(n) && n.tag !== 'RELEASE CUT');
+    parts.push(activities.map((n, i) => `<g data-story-activity="${esc(n.id)}"><rect x="${160 + i * 240}" y="80" width="200" height="72" rx="6" fill="${skin.zoneFill}" stroke="${skin.muted}"/><text x="${260 + i * 240}" y="110" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text><text x="${260 + i * 240}" y="132" text-anchor="middle" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${esc(n.tag ?? '')}</text></g>`).join(''));
+    stories.slice(0, 12).forEach(n => parts.push(box(n, skin, n.tag === 'RISK' ? 'risk-story' : 'story')));
+    parts.push(`<line x1="40" y1="280" x2="1200" y2="280" stroke="${skin.accent}" stroke-width="1.5"/><text x="1200" y="270" text-anchor="end" fill="${skin.accent}" font-size="8" font-family="${skin.fonts.mono}">RELEASE CUT</text>`);
+  } else if (type === 'db-schema' || type === 'er' || type === 'uml-class') {
+    ns.forEach(n => {
+      const rows = (n.sublabel ?? '').split('\n').filter(Boolean);
+      const h = Math.max(n.h, 64 + rows.length * 24);
+      parts.push(`<g data-${type === 'db-schema' ? 'schema-table' : type === 'er' ? 'er-entity' : 'uml-class'}="${esc(n.id)}"><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${h}" rx="6" fill="${n.role === 'focal' ? skin.accentTint : skin.paper}" stroke="${n.role === 'focal' ? skin.accent : skin.ink}"/><rect x="${n.x}" y="${n.y}" width="${n.w}" height="36" rx="6" fill="${n.role === 'focal' ? skin.accentTint : skin.zoneFill}"/><text x="${n.x + n.w / 2}" y="${n.y + 23}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text>${rows.map((r, i) => `<text x="${n.x + 12}" y="${n.y + 58 + i * 24}" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(r)}</text>`).join('')}</g>`);
+    });
+    es.forEach((e, i) => parts.push(link(e, boxes.map(n => ({ ...n, h: Math.max(n.h, 64 + (n.sublabel ?? '').split('\n').filter(Boolean).length * 24) })), skin, i)));
+  } else if (type === 'dp-security-matrix') {
+    const components = ns.filter(n => ['keycloak', 'minio', 'trino'].includes(n.id) || (!['admins', 'engineers', 'consumers', 'full', 'rw', 'select'].includes(n.id) && n.y >= 140));
+    const roles = ns.filter(n => ['admins', 'engineers', 'consumers'].includes(n.id));
+    roles.forEach((r, i) => parts.push(`<g data-matrix-role="${esc(r.id)}"><rect x="${320 + i * 200}" y="80" width="180" height="64" rx="6" fill="${skin.ink}"/><text x="${410 + i * 200}" y="108" text-anchor="middle" fill="${skin.paper}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(r.label)}</text><text x="${410 + i * 200}" y="126" text-anchor="middle" fill="${skin.paper}" font-size="8" font-family="${skin.fonts.mono}">${esc(r.sublabel ?? '')}</text></g>`));
+    components.forEach((n, i) => parts.push(box({ ...n, y: 180 + i * 80 }, skin, 'matrix-component')));
+    ns.filter(n => ['full', 'rw', 'select'].includes(n.id)).forEach(n => parts.push(box(n, skin, 'matrix-cell')));
+  } else {
+    parts.push(zones);
+    es.forEach((e, i) => parts.push(link(e, boxes, skin, i)));
+    ns.forEach(n => parts.push(box(n, skin)));
+  }
+  if (!ns.length && !['sequence', 'timeline', 'quadrant', 'loop', 'layer-stack', 'gantt', 'fishbone', 'wardley', 'kanban', 'user-journey', 'story-map', 'dp-security-matrix'].includes(type)) {
+    parts.push(`<text x="640" y="280" text-anchor="middle" fill="${skin.soft}" font-size="11" font-family="${skin.fonts.mono}">Load or create the “${esc(type)}” starter to edit this diagram.</text>`);
+  }
+  return `<svg data-diagram-type="${esc(type)}" data-type-renderer="${esc(type)}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="${titleId} ${descId}">${parts.join('')}</svg>`;
+}
+
+export function TypePreview({ ir }: { ir: DiagramIR }) {
+  return <div data-testid="type-preview" dangerouslySetInnerHTML={{ __html: renderTypeSvg(ir) }} style={{ position: 'absolute', inset: 0, overflow: 'auto', background: ir.meta.theme === 'dark' ? DARK_SKIN.paper : LIGHT_SKIN.paper }} />;
+}

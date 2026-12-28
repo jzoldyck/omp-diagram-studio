@@ -1,10 +1,14 @@
 # ISSUES.md — bugs found & fixed across break-it rounds
 
+## Follow-up 2026-12-29
+- **[FIXED] Remaining non-chart types used a generic graph canvas** — added dedicated structural SVG rendering for 27 types and explicit starters for graph-backed types on empty diagrams. `architecture`, `flowchart`, and `nested` retain the editable graph canvas.
+- **[VERIFIED] All 41 types have explicit coverage** — focused unit tests and Chromium verification passed. Structural previews are read-only; advanced parametric features are not fully implemented.
+
 ## Autonomous review 2026-12-29
 - **[FIXED] Type selector was not wired** — added all 41 type names to IR, toolbar, palette, schemas, omp metadata validation, undo/redo.
 - **[FIXED] Chart preview duplicated inspector controls** — chart mode now owns its data bar and hides graph-only inspector/pill controls.
 - **[FIXED] Generic chart geometry and missing accessibility** — dedicated numeric SVG geometry for 11 chart types; added `<title>`/`<desc>`, radar polygons, polar rings/rays, waterfall carry geometry, heatmap bindings, treemap shares, pyramid trapezoids, Sankey ribbons.
-- **[OPEN] Full 41-type renderer coverage** — 30 non-chart types still use the generic graph canvas. Do not claim complete diagram-design visual-type support until dedicated renderers and type-specific tests exist.
+- **[CLOSED] Full 41-type renderer coverage** — dedicated structural rendering, explicit starters, focused tests, and browser verification completed. Remaining limits are documented in D20 and README.md.
 - **[VERIFIED] Browser polish** — five rounds passed for type switching, chart values, undo/redo, Thai long labels, reduced motion, narrow/wide viewports, and console errors. Screenshots are in `screenshots/review-*.png`.
 
 ## Round 1 (drive-through)

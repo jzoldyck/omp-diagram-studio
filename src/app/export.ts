@@ -16,6 +16,7 @@ import {
 } from '../app/skin';
 import { wrapEmbeddedDiagram } from './html-roundtrip';
 import { isChartType, renderChartSvg } from './chart-render';
+import { isGraphBackedType, renderTypeSvg } from './type-render';
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -40,6 +41,11 @@ export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: st
     const chart = renderChartSvg(ir);
     const slug = (opts?.slug ?? 'chart').slice(0, 32);
     return { svg: chart.replace('<svg ', `<svg data-diagram-type="${ir.type}" `), width: 880, height: 520, slug };
+  }
+  if (isGraphBackedType(ir.type) && !['architecture', 'flowchart', 'nested'].includes(ir.type)) {
+    const typed = renderTypeSvg(ir);
+    const slug = (opts?.slug ?? (ir.meta.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'diagram')).slice(0, 32);
+    return { svg: typed, width: 1280, height: 560, slug };
   }
   const dark = ir.meta.theme === 'dark';
   const skin: Skin = dark ? DARK_SKIN : LIGHT_SKIN;

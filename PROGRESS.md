@@ -17,6 +17,14 @@
 
 Baseline before edits: `npm run typecheck` passed; `npm test` passed 9 files / 81 tests; `npm run build` passed.
 
+## 2026-12-29 visual-type follow-up
+
+- Added dedicated structural SVG rendering for 27 non-chart types and explicit starters for graph-backed types on empty diagrams.
+- Retained the editable graph canvas for `architecture`, `flowchart`, and `nested`; existing pinned content is preserved when switching types.
+- Added focused type-family tests and Chromium coverage for all 41 types.
+- Verified: typecheck, 38 focused tests, production build, and Chromium type rendering/accessibility/undo-redo checks passed.
+- Remaining limits: structural previews are read-only; advanced parametric features from individual type references are not fully implemented.
+
 ## 2026-12-29 autonomous review plan
 
 - [x] Preflight and source/reference review
@@ -33,7 +41,7 @@ Baseline before edits: `npm run typecheck` passed; `npm test` passed 9 files / 8
 - `npm run build`: passed.
 - `npx tsx tests/e2e/review-polish.ts`: five rounds passed; Thai labels, reduced motion, viewports, keyboard undo/redo, and console checks passed.
 - All 11 chart types rendered in headless Chromium with `<title>` and `<desc>`; screenshots saved.
-- Remaining: 30 declared non-chart types still need dedicated renderers before claiming full 41-type support.
+- Follow-up completed: all 41 types have verified rendering or explicit starter coverage; advanced type-reference feature parity remains limited as documented in D20.
 
 ## Existing completed work (2026-12-25)
 

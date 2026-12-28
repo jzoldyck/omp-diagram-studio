@@ -12,15 +12,16 @@
 
 </details>
 
-## Visual-type coverage (2026-12-29 review)
+## Visual-type coverage (2026-12-29)
 
-The toolbar `TYPE` selector exposes all 41 `diagram-design` visual-type names and updates Diagram IR metadata through undoable `update_meta` ops. This is **not** a claim of 41 dedicated renderers.
+The toolbar `TYPE` selector exposes all 41 `diagram-design` visual-type names.
 
-- Graph editor: existing nodes, zones, edges, pins, routing, and exports remain available for graph-style types.
 - Dedicated numeric SVG renderer: `bar`, `waterfall`, `line`, `scatter`, `heatmap`, `treemap`, `radar`, `polar`, `pyramid`, `venn`, and `sankey`.
-- Chart values are edited in the `VALUES` field and stored in `meta.series`; no values are fabricated for saved diagrams.
-- Chart SVG exports include accessible `<title>`/`<desc>` and type-specific geometry.
-- The other 30 declared types still use the generic graph canvas and need dedicated diagram-design renderers before full 41-type visual support can be claimed.
+- Dedicated structural SVG renderer: `it-current-state`, `sequence`, `state-machine`, `er`, `timeline`, `swimlane`, `quadrant`, `loop`, `tree`, `org-chart`, `layer-stack`, `gantt`, `high-level`, `process`, `medallion`, `data-flow`, `dp-integration`, `dp-security-matrix`, `fishbone`, `wardley`, `kanban`, `user-journey`, `deployment`, `dependency`, `uml-class`, `story-map`, and `db-schema`.
+- Existing editable graph canvas retained for `architecture`, `flowchart`, and `nested`; their nodes, zones, edges, pins, routing, and exports remain available.
+- Empty graph-backed diagrams load an explicit type-appropriate starter when the type is selected. Selecting a type never rewrites existing pinned content.
+- All SVG exports include accessible `<title>`/`<desc>`. Structural renderers use saved IR content and do not fabricate data.
+- Structural previews are read-only; full node/zone/edge editing, pinned dragging, tidy, and the graph inspector remain available on the existing graph canvas. Advanced parametric features from every type reference (for example UML relationship marker vocabulary and full Wardley movement semantics) are not implemented.
 
 ## Quick start
 
