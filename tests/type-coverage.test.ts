@@ -89,6 +89,32 @@ describe('remaining visual type coverage', () => {
     expect(svg).toContain('data-type-renderer="tree"');
   });
 
+  it('renders org-chart ownership tiers with labeled roles and orthogonal connectors', () => {
+    const svg = renderTypeSvg(typeStarter('org-chart')!);
+    expect(svg).toContain('data-org-root="true"');
+    expect(svg).toContain('data-org-person="front-door"');
+    expect(svg).toContain('data-org-person="tier1"');
+    expect(svg).toContain('data-org-person="tier2"');
+    expect(svg).toContain('data-org-person="sre"');
+    expect(svg).toContain('data-org-edge="triage"');
+    expect(svg).toContain('data-org-edge="escalate"');
+    expect(svg).toContain('data-org-edge="infra"');
+    expect(svg).toContain('LEADERSHIP');
+    expect(svg).toContain('TIER 1');
+    expect(svg).toContain('Support front door');
+    expect(svg).toContain('Tier 1 team');
+    expect(svg).toContain('Tier 2 specialists');
+    expect(svg).toContain('Platform SRE');
+    expect(svg).toContain('#support');
+    expect(svg).toContain('#tier1');
+    // No diagonal connectors: paths use only M/H/V/Q commands.
+    const paths = svg.match(/<path d="[^"]*"/g) ?? [];
+    for (const p of paths) {
+      expect(p).not.toMatch(/L \d+(\.\d+)? \d+(\.\d+)?/);
+    }
+    expect(svg).toContain('data-type-renderer="org-chart"');
+  });
+
   it('renders swimlane lanes with steps in owning lane and orthogonal cross-lane handoffs', () => {
     const svg = renderTypeSvg(typeStarter('swimlane')!);
     expect(svg).toContain('data-swimlane="design"');

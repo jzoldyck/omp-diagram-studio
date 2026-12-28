@@ -196,6 +196,54 @@ export function renderTypeSvg(ir: DiagramIR): string {
       const isRoot = n.id === root?.id;
       parts.push(`<g data-tree-node="${esc(n.id)}"${isRoot ? ' data-tree-root="true"' : ''}>${box({ ...n, x: p.x - 80, y: p.y - 32, w: 160, h: 64 }, skin, isRoot ? 'tree-root' : 'tree-node')}</g>`);
     });
+  } else if (type === 'org-chart') {
+    // Org-chart grammar: ownership tiers with labeled roles and orthogonal parent-to-child connectors.
+    const people = ns.slice(0, 10);
+    const root = people.find(n => !es.some(e => e.target === n.id)) ?? people[0];
+    const depth = new Map<string, number>();
+    if (root) {
+      depth.set(root.id, 0);
+      const queue = [root.id];
+      while (queue.length) {
+        const id = queue.shift()!;
+        es.filter(e => e.source === id).forEach(e => {
+          if (!depth.has(e.target)) { depth.set(e.target, depth.get(id)! + 1); queue.push(e.target); }
+        });
+      }
+    }
+    const byDepth = new Map<number, typeof people>();
+    people.forEach(n => {
+      const d = depth.get(n.id) ?? 0;
+      if (!byDepth.has(d)) byDepth.set(d, []);
+      byDepth.get(d)!.push(n);
+    });
+    const positioned = new Map<string, { x: number; y: number }>();
+    byDepth.forEach((levelPeople, d) => {
+      const totalW = 1000, startX = 140;
+      const step = levelPeople.length > 1 ? totalW / (levelPeople.length - 1) : 0;
+      levelPeople.forEach((n, i) => positioned.set(n.id, { x: levelPeople.length > 1 ? startX + i * step : 640, y: 100 + d * 160 }));
+    });
+    // Tier labels on the left.
+    byDepth.forEach((_, d) => {
+      const label = d === 0 ? 'LEADERSHIP' : `TIER ${d}`;
+      parts.push(`<text x="40" y="${100 + d * 160 + 4}" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}" letter-spacing="0.14em">${label}</text>`);
+    });
+    // Orthogonal connectors: parent bottom -> vertical -> horizontal -> child top.
+    es.slice(0, 15).forEach(e => {
+      const sp = positioned.get(e.source), tp = positioned.get(e.target);
+      if (!sp || !tp) return;
+      const sx = sp.x, sy = sp.y + 32, tx = tp.x, ty = tp.y - 32;
+      const midY = (sy + ty) / 2;
+      const d = `M ${sx} ${sy} V ${midY - 8} Q ${sx} ${midY} ${sx + 8} ${midY} H ${tx - 8} Q ${tx} ${midY} ${tx} ${midY + 8} V ${ty}`;
+      const label = e.label ?? '';
+      parts.push(`<g data-org-edge="${esc(e.id)}"><path d="${d}" fill="none" stroke="${skin.muted}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#arrow)"/>${label ? `<rect x="${(sx + tx) / 2 - label.length * 3 - 4}" y="${midY - 18}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${midY - 9}" text-anchor="middle" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text>` : ''}</g>`);
+    });
+    // Person cards with role labels.
+    people.forEach(n => {
+      const p = positioned.get(n.id) ?? { x: n.x, y: n.y };
+      const isRoot = n.id === root?.id;
+      parts.push(`<g data-org-person="${esc(n.id)}"${isRoot ? ' data-org-root="true"' : ''}>${box({ ...n, x: p.x - 90, y: p.y - 36, w: 180, h: 72, tag: n.tag }, skin, isRoot ? 'org-root' : 'org-person')}</g>`);
+    });
   } else if (type === 'loop') {
     const stations = ns.filter(n => n.id !== 'memory').slice(0, 8), hub = ns.find(n => n.id === 'memory') ?? ns[ns.length - 1];
     const cx = 640, cy = 290, radius = 210;
