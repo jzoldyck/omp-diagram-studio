@@ -97,7 +97,7 @@ export const uid = (() => {
 
 export const DEFAULT_W = 160, DEFAULT_H = 72;
 export const MIN_NODE_W = 64, MIN_NODE_H = 32;
-export const MIN_ZONE_W = 120, MIN_ZONE_H = 40;
+export const MIN_ZONE_W = 120, MIN_ZONE_H = 28;
 export const MIN_FONT_SIZE = 8, MAX_FONT_SIZE = 24;
 export const MAX_ZONES = 32;
 

@@ -91,7 +91,7 @@ describe('Proportional box sizing & adaptive font typography', () => {
     expect(r1.ir.zones[0].h).toBe(44);
     const r2 = applyOps(r1.ir, [{ op: 'resize_zone', id: 'z1', h: 20 }]);
     expect(r2.ir.zones[0].h).toBe(MIN_ZONE_H);
-    expect(MIN_ZONE_H).toBe(40);
+    expect(MIN_ZONE_H).toBe(28);
   });
 
   it('validates fontSize & x/y resize in omp-bridge and preserves fontSize across SVG/HTML round-trip', () => {
