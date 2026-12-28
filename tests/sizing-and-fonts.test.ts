@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   emptyIR, applyOps, invertOps,
   computeNodeTypography, computeZoneTypography, measureNodeFit,
-  computeFillZoneOp, computeFitZoneOp, MIN_NODE_W, MIN_NODE_H,
+  computeFillZoneOp, computeFitZoneOp, MIN_NODE_W, MIN_NODE_H, MIN_ZONE_H,
   type DiagramIR, type GraphOp,
 } from '../src/core/ir';
 import { validatePatch } from '../src/core/omp-bridge';
@@ -82,6 +82,16 @@ describe('Proportional box sizing & adaptive font typography', () => {
     // Fit zone wraps children cleanly
     const fitZ = computeFitZoneOp(r1.ir, 'z_l');
     expect(fitZ && fitZ.op === 'resize_zone').toBe(true);
+  });
+
+  it('allows zone heights below 72, down to MIN_ZONE_H', () => {
+    const ir0 = emptyIR('Zone Min Height');
+    const r1 = applyOps(ir0, [{ op: 'add_zone', id: 'z1', label: 'Thin', x: 0, y: 0, w: 200, h: 44 }]);
+    expect(r1.rejected).toEqual([]);
+    expect(r1.ir.zones[0].h).toBe(44);
+    const r2 = applyOps(r1.ir, [{ op: 'resize_zone', id: 'z1', h: 20 }]);
+    expect(r2.ir.zones[0].h).toBe(MIN_ZONE_H);
+    expect(MIN_ZONE_H).toBe(40);
   });
 
   it('validates fontSize & x/y resize in omp-bridge and preserves fontSize across SVG/HTML round-trip', () => {
