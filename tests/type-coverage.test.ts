@@ -67,6 +67,27 @@ describe('remaining visual type coverage', () => {
     }
   });
 
+  it('renders state-machine start/end markers, states, labeled transitions, and a self-loop', () => {
+    const starter = typeStarter('state-machine')!;
+    // Add a self-loop transition on the paid state to exercise that grammar.
+    starter.edges.push({ id: 'retry', source: 'paid', target: 'paid', label: 'retry payment', style: 'default', sourceDir: 'auto', targetDir: 'auto' });
+    const svg = renderTypeSvg(starter);
+    expect(svg).toContain('data-state-start="true"');
+    expect(svg).toContain('data-state-node="draft"');
+    expect(svg).toContain('data-state-node="paid"');
+    expect(svg).toContain('data-state-node="shipped"');
+    expect(svg).toContain('data-state-node="cancelled"');
+    expect(svg).toContain('data-state-transition="create"');
+    expect(svg).toContain('data-state-transition="dispatch"');
+    expect(svg).toContain('data-state-transition="cancel"');
+    expect(svg).toContain('data-state-transition="retry" data-self-loop="true"');
+    expect(svg).toContain('payment captured');
+    expect(svg).toContain('fulfill [in stock]');
+    expect(svg).toContain('refund requested');
+    expect(svg).toContain('retry payment');
+    expect(svg).toContain('data-type-renderer="state-machine"');
+  });
+
   it('renders sequence lifelines and horizontal messages', () => {
     const svg = renderTypeSvg(typeStarter('sequence')!);
     expect(svg).toContain('data-sequence-actor="client"');

@@ -74,6 +74,49 @@ export function renderTypeSvg(ir: DiagramIR): string {
       const label = e.label ?? '';
       parts.push(`<g data-sequence-message="${esc(e.id)}"><path d="M ${sx} ${y} H ${tx}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'})"/><rect x="${(sx + tx) / 2 - label.length * 3 - 4}" y="${y - 17}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${y - 8}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text></g>`);
     });
+  } else if (type === 'state-machine') {
+    // State-machine grammar: start/end markers, state nodes, labeled transitions, self-loop.
+    const states = ns.slice(0, 8);
+    const start = states[0], end = states[states.length - 1];
+    const spacing = states.length > 1 ? Math.min(240, 960 / (states.length - 1)) : 0;
+    const statePos = (n: typeof ns[number]) => {
+      const i = states.indexOf(n);
+      return { x: 160 + i * spacing, y: 280 };
+    };
+    // Start marker.
+    if (start) {
+      const sp = statePos(start);
+      parts.push(`<g data-state-start="true"><circle cx="${sp.x - 80}" cy="${sp.y}" r="6" fill="${skin.ink}"/><path d="M ${sp.x - 74} ${sp.y} H ${sp.x - 48}" fill="none" stroke="${skin.ink}" stroke-width="1.2" marker-end="url(#arrow)"/></g>`);
+    }
+    // Transitions (before nodes so node fills mask line ends).
+    es.slice(0, 12).forEach(e => {
+      const s = states.find(n => n.id === e.source), t = states.find(n => n.id === e.target);
+      if (!s || !t) return;
+      const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const label = e.label ?? '';
+      if (s.id === t.id) {
+        // Self-loop above the state.
+        const p = statePos(s);
+        parts.push(`<g data-state-transition="${esc(e.id)}" data-self-loop="true"><path d="M ${p.x - 24} ${p.y - 32} C ${p.x - 40} ${p.y - 80}, ${p.x + 40} ${p.y - 80}, ${p.x + 24} ${p.y - 32}" fill="none" stroke="${color}" stroke-width="1.2" marker-end="url(#${marker})"/><rect x="${p.x - label.length * 3 - 4}" y="${p.y - 86}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${p.x}" y="${p.y - 77}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text></g>`);
+      } else {
+        const sp = statePos(s), tp = statePos(t);
+        const backward = tp.x < sp.x;
+        const sx = sp.x + (backward ? -48 : 48), tx = tp.x + (backward ? 48 : -48);
+        const my = sp.y + (s.id === 'paid' && t.id === 'cancelled' ? 80 : 0);
+        const d = my !== sp.y
+          ? `M ${sp.x} ${sp.y + 32} V ${my - 8} Q ${sp.x} ${my} ${sp.x + 8} ${my} H ${tp.x - 8} Q ${tp.x} ${my} ${tp.x} ${my - 8} V ${tp.y + 32}`
+          : `M ${sx} ${sp.y} H ${tx}`;
+        const lx = (sx + tx) / 2, ly = my !== sp.y ? my - 12 : sp.y - 12;
+        parts.push(`<g data-state-transition="${esc(e.id)}"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/><rect x="${lx - label.length * 3 - 4}" y="${ly - 8}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${lx}" y="${ly + 1}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text></g>`);
+      }
+    });
+    // State nodes.
+    states.forEach(n => {
+      const p = statePos(n);
+      const isEnd = n.id === end?.id && states.length > 1;
+      parts.push(`<g data-state-node="${esc(n.id)}"><rect x="${p.x - 48}" y="${p.y - 32}" width="96" height="64" rx="32" fill="${n.role === 'focal' ? skin.accentTint : skin.paper}" stroke="${n.role === 'focal' ? skin.accent : skin.ink}" stroke-width="${n.role === 'focal' ? 1.4 : 1}"/><text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text>${isEnd ? `<circle cx="${p.x}" cy="${p.y}" r="38" fill="none" stroke="${skin.ink}" stroke-width="1"/><circle cx="${p.x + 60}" cy="${p.y}" r="6" fill="none" stroke="${skin.ink}" stroke-width="1.2"/><text x="${p.x + 60}" y="${p.y + 24}" text-anchor="middle" fill="${skin.muted}" font-size="7" font-family="${skin.fonts.mono}">END</text>` : ''}</g>`);
+    });
   } else if (type === 'timeline') {
     const events = ns.slice(0, 12).sort((a, b) => a.x - b.x);
     parts.push(`<line x1="80" y1="280" x2="1200" y2="280" stroke="${skin.ink}" stroke-width="1"/>`);
