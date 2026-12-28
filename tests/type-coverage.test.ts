@@ -67,6 +67,22 @@ describe('remaining visual type coverage', () => {
     }
   });
 
+  it('renders swimlane lanes with steps in owning lane and orthogonal cross-lane handoffs', () => {
+    const svg = renderTypeSvg(typeStarter('swimlane')!);
+    expect(svg).toContain('data-swimlane="design"');
+    expect(svg).toContain('data-swimlane="build"');
+    expect(svg).toContain('data-swimlane="ship"');
+    expect(svg).toContain('>Design</text>');
+    expect(svg).toContain('>Build</text>');
+    expect(svg).toContain('>Ship</text>');
+    expect(svg).toContain('data-node-kind="swimlane-step"');
+    expect(svg).toContain('data-swimlane-handoff="approve" data-cross-lane="true"');
+    expect(svg).toContain('data-swimlane-handoff="verify" data-cross-lane="true"');
+    expect(svg).toContain('approved');
+    expect(svg).toContain('passed');
+    expect(svg).toContain('data-type-renderer="swimlane"');
+  });
+
   it('renders state-machine start/end markers, states, labeled transitions, and a self-loop', () => {
     const starter = typeStarter('state-machine')!;
     // Add a self-loop transition on the paid state to exercise that grammar.

@@ -125,6 +125,30 @@ export function renderTypeSvg(ir: DiagramIR): string {
       const above = i % 2 === 0;
       parts.push(`<g data-timeline-event="${esc(n.id)}"><line x1="${x}" y1="280" x2="${x}" y2="${above ? 220 : 340}" stroke="${skin.ruleSolid}"/><circle cx="${x}" cy="280" r="${n.role === 'focal' ? 6 : 4}" fill="${n.role === 'focal' ? skin.accent : skin.ink}"/><text x="${x}" y="${above ? 200 : 360}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text><text x="${x}" y="${above ? 216 : 376}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(n.sublabel ?? '')}</text></g>`);
     });
+  } else if (type === 'swimlane') {
+    // Swimlane grammar: labeled horizontal lanes with steps inside owning lane and orthogonal handoffs.
+    const lanes = ir.zones.slice(0, 5);
+    parts.push(lanes.map(z => `<g data-swimlane="${esc(z.id)}"><rect x="40" y="${z.y}" width="1200" height="${z.h}" rx="4" fill="${skin.zoneFill}" stroke="${skin.zoneStroke}"/><rect x="40" y="${z.y}" width="120" height="${z.h}" fill="${skin.paper2}" stroke="${skin.zoneStroke}"/><text x="100" y="${z.y + z.h / 2 + 4}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(z.label)}</text></g>`).join(''));
+    // Handoffs between lanes (orthogonal connectors, drawn before nodes).
+    es.slice(0, 12).forEach(e => {
+      const s = ns.find(n => n.id === e.source), t = ns.find(n => n.id === e.target);
+      if (!s || !t) return;
+      const sLane = lanes.find(z => z.id === s.zone), tLane = lanes.find(z => z.id === t.zone);
+      const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const label = e.label ?? '';
+      const sx = s.x + s.w / 2, sy = s.y + s.h, tx = t.x + t.w / 2, ty = t.y;
+      const crossLane = sLane && tLane && sLane.id !== tLane.id;
+      const midY = crossLane ? (sy + ty) / 2 : sy + 20;
+      const d = `M ${sx} ${sy} V ${midY - 8} Q ${sx} ${midY} ${sx + 8} ${midY} H ${tx - 8} Q ${tx} ${midY} ${tx} ${midY + 8} V ${ty}`;
+      parts.push(`<g data-swimlane-handoff="${esc(e.id)}"${crossLane ? ' data-cross-lane="true"' : ''}><path d="${d}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/><rect x="${(sx + tx) / 2 - label.length * 3 - 4}" y="${midY - 18}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${midY - 9}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text></g>`);
+    });
+    // Steps inside their owning lane.
+    ns.slice(0, 20).forEach(n => {
+      const lane = lanes.find(z => z.id === n.zone);
+      const x = lane ? Math.max(lane.x + 140, n.x) : n.x;
+      parts.push(box({ ...n, x, y: lane ? lane.y + 48 : n.y, w: Math.min(n.w, 220), h: 64 }, skin, 'swimlane-step'));
+    });
   } else if (type === 'quadrant') {
     parts.push(`<line x1="640" y1="70" x2="640" y2="500" stroke="${skin.ink}"/><line x1="100" y1="285" x2="1180" y2="285" stroke="${skin.ink}"/><text x="640" y="58" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">IMPACT</text><text x="640" y="520" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">EFFORT</text><text x="88" y="285" text-anchor="end" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">LOW</text><text x="1192" y="285" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">HIGH</text>`);
     ns.slice(0, 12).forEach(n => { parts.push(`<g data-quadrant-item="${esc(n.id)}"><circle cx="${n.x + n.w / 2}" cy="${n.y + n.h / 2}" r="5" fill="${n.role === 'focal' ? skin.accent : skin.ink}"/><text x="${n.x + n.w / 2 + 12}" y="${n.y + n.h / 2 + 4}" fill="${skin.ink}" font-size="11" font-family="${skin.fonts.sans}">${esc(n.label)}</text></g>`); });
