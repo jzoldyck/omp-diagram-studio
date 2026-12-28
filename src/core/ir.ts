@@ -4,7 +4,15 @@
  * aligned with diagram-design skill (SKILL.md + output-spec.md + type-nested.md).
  */
 
-export type DiagramType = 'architecture' | 'flowchart' | 'data-flow' | 'layer-stack' | 'swimlane' | 'nested' | 'deployment';
+export const DIAGRAM_TYPES = [
+  'architecture', 'it-current-state', 'flowchart', 'sequence', 'state-machine', 'er', 'timeline',
+  'swimlane', 'quadrant', 'radar', 'polar', 'loop', 'nested', 'tree', 'org-chart', 'layer-stack',
+  'venn', 'pyramid', 'bar', 'waterfall', 'treemap', 'heatmap', 'line', 'gantt', 'scatter',
+  'high-level', 'process', 'medallion', 'data-flow', 'dp-integration', 'dp-security-matrix',
+  'sankey', 'fishbone', 'wardley', 'kanban', 'user-journey', 'deployment', 'dependency',
+  'uml-class', 'story-map', 'db-schema',
+] as const;
+export type DiagramType = typeof DIAGRAM_TYPES[number];
 export type DetailLevel = 'balanced' | 'faithful' | 'simplified';
 export type NodeRole = 'focal' | 'backend' | 'store' | 'external' | 'input' | 'optional' | 'security';
 export type NodeStatus = 'default' | 'retiring' | 'target' | 'proposed' | 'active';
@@ -68,6 +76,13 @@ export interface ZoneIR {
   x: number; y: number; w: number; h: number;
 }
 
+export interface ChartSeries {
+  id: string;
+  label: string;
+  values: number[];
+  color?: 'accent' | 'link' | 'muted';
+}
+
 export interface DiagramIR {
   version: 1;
   type: DiagramType;
@@ -78,6 +93,8 @@ export interface DiagramIR {
     skin: string;
     detail?: DetailLevel;
     legend?: boolean;
+    /** Optional numeric series for chart types. Kept separate from drawable graph nodes. */
+    series?: ChartSeries[];
   };
   zones: ZoneIR[];
   nodes: NodeIR[];
@@ -532,7 +549,7 @@ export type GraphOp =
   | { op: 'move_zone'; id: string; dx: number; dy: number }
   | { op: 'resize_zone'; id: string; w: number; h: number; x?: number; y?: number }
   | { op: 'remove_zone'; id: string }
-  | { op: 'update_meta'; title?: string; subtitle?: string; detail?: DetailLevel; legend?: boolean };
+  | { op: 'update_meta'; title?: string; subtitle?: string; detail?: DetailLevel; legend?: boolean; type?: DiagramType; series?: ChartSeries[] };
 
 export function humanOp(op: GraphOp): string {
   switch (op.op) {
@@ -549,7 +566,7 @@ export function humanOp(op: GraphOp): string {
     case 'move_zone': return `Move zone "${op.id}" (${op.dx >= 0 ? '+' : ''}${op.dx}, ${op.dy >= 0 ? '+' : ''}${op.dy})`;
     case 'resize_zone': return `Resize zone "${op.id}" → ${op.w}×${op.h}`;
     case 'remove_zone': return `Remove zone "${op.id}"`;
-    case 'update_meta': return `Update meta${op.title ? ` → "${op.title}"` : ''}${op.detail ? ` [${op.detail}]` : ''}`;
+    case 'update_meta': return `Update meta${op.title ? ` → "${op.title}"` : ''}${op.type ? ` → ${op.type}` : ''}${op.detail ? ` [${op.detail}]` : ''}`;
   }
 }
 
@@ -761,6 +778,8 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.subtitle !== undefined) cur.meta.subtitle = op.subtitle || undefined;
           if (op.detail !== undefined) cur.meta.detail = op.detail;
           if (op.legend !== undefined) cur.meta.legend = op.legend;
+          if (op.type !== undefined) cur.type = op.type;
+          if (op.series !== undefined) cur.meta.series = op.series.map(s => ({ ...s, values: [...s.values] }));
           break;
         }
       }
@@ -866,7 +885,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
       case 'update_meta': {
         inv.push({
           op: 'update_meta', title: before.meta.title, subtitle: before.meta.subtitle ?? '',
-          detail: before.meta.detail, legend: before.meta.legend,
+          detail: before.meta.detail, legend: before.meta.legend, type: before.type, series: before.meta.series,
         });
         break;
       }

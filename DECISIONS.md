@@ -2,6 +2,39 @@
 
 Architecture decisions and tradeoffs. Newest entries at the top of each section.
 
+## D19 — Chart coverage is explicit, not a claim of 41 renderers
+
+**Context (2026-12-29 review follow-up).** The first chart pass used generic shapes for 11 chart types and did not provide accessible chart descriptions. That was not sufficient for diagram-design fidelity.
+
+**Decision:** `DIAGRAM_TYPES` declares all 41 visual types for selection/metadata, but only the 11 numeric chart types have dedicated SVG rendering. The remaining 30 types still use the editable graph canvas and are not claimed as fully rendered diagram-design types.
+
+**Chart renderer requirements:** numeric values come only from `meta.series`; empty data shows an explicit message; SVG includes `<title>` and `<desc>`; radar uses polygon grid rings and polar uses circular rings with value rays/markers; waterfall uses signed running totals; heatmap uses row/column/value bindings; treemap includes `data-share`; pyramid uses proportional trapezoids; Sankey uses filled ribbons.
+
+**Consequences:** full 41-type renderer support remains incomplete. The UI and documentation must not describe the selector alone as proof of complete visual-type coverage.
+
+## D17 — 41-type coverage: extend the existing IR graph, do not build 41 renderers
+
+**Context (2026-12-29 autonomous review).** The app declares only 7 DiagramType values and has 4 starters. The `diagram-design` skill defines 41 visual types. A full type-specific renderer for every type would duplicate the editorial graph editor and risk breaking pinned layouts.
+
+**Options considered**
+1. 41 dedicated renderers — rejected: too large, duplicates graph editing, violates smallest complete surface.
+2. One generic renderer for all types — rejected: sequence lifelines, flowchart shapes and charts need different visual grammar.
+3. Keep the current graph canvas and add purpose-built renderers for the numeric chart family plus a working type picker — chosen.
+
+**Decision:** keep Diagram IR v1 compatible and use the existing nodes/zones/edges as the canonical editable model for graph diagrams. Declare all 41 visual types in the selector and IR schema, but implement dedicated SVG rendering only for the numeric chart family (`bar`, `waterfall`, `line`, `scatter`, `heatmap`, `treemap`, `radar`, `polar`, `pyramid`, `venn`, `sankey`). Other types remain selectable metadata and editable graph layouts, not claims of dedicated diagram-design renderer support.
+
+**Consequences:** existing pinned node positions and omp graph patches remain valid. New type metadata is additive. Chart types need numeric fields and cannot be treated as ordinary graph nodes without a clear data shape.
+
+## D18 — Diagram type selector: compact toolbar select
+
+**Context.** Users need to choose a visual type without losing the canvas or discovering a hidden command.
+
+**Options considered:** compact toolbar select; left type rail; command-palette-only. Mockups are in `mockups/d-type-picker.html`, `mockups/e-type-rail.html`, and `mockups/f-type-palette.html`.
+
+**Decision:** compact toolbar select, with the existing command palette also exposing type changes. It is the smallest working interaction and preserves the canvas-first layout.
+
+**Consequences:** changing type updates metadata and may apply a deterministic layout only when the user explicitly chooses a layout action. It never silently moves pinned nodes.
+
 ## D1 — Canvas & rendering: custom pure-SVG renderer (no canvas lib)
 
 **Options considered**

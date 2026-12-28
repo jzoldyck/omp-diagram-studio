@@ -1,7 +1,7 @@
 /** OMP bridge (Prototype B core): schema-validated graph patches from omp, with fixture/replay mode. */
 
 import type { DiagramIR, GraphOp, NodeRole, NodeStatus, ZoneStyle, ZoneCutout, ZoneCutoutCorner, EdgeStyle, Dir, DetailLevel } from './ir';
-import { budgetLimits } from './ir';
+import { budgetLimits, DIAGRAM_TYPES, type ChartSeries, type DiagramType } from './ir';
 
 export interface OmpRequest {
   instruction: string;
@@ -266,12 +266,28 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
         }
         case 'update_meta': {
           const detail = str('detail', 16);
+          const type = str('type', 32);
+          let series: ChartSeries[] | undefined;
+          if (op.series !== undefined) {
+            if (!Array.isArray(op.series) || op.series.length > 12) throw new Error('update_meta.series must be an array of at most 12 series');
+            series = op.series.map((raw, index) => {
+              if (!raw || typeof raw !== 'object') throw new Error(`series ${index} must be an object`);
+              const s = raw as Record<string, unknown>;
+              if (typeof s.id !== 'string' || !ID_RE.test(s.id) || typeof s.label !== 'string' || !Array.isArray(s.values) || s.values.length > 64 || !s.values.every(v => typeof v === 'number' && Number.isFinite(v))) {
+                throw new Error(`series ${index} needs valid id/label and finite numeric values`);
+              }
+              const color = s.color === 'accent' || s.color === 'link' || s.color === 'muted' ? s.color : undefined;
+              return { id: s.id, label: s.label.slice(0, 80), values: [...s.values], color };
+            });
+          }
           ops.push({
             op: 'update_meta',
             title: str('title', 80),
             subtitle: str('subtitle', 120),
             detail: detail && DETAILS.includes(detail) ? detail as DetailLevel : undefined,
             legend: bool('legend'),
+            type: type && (DIAGRAM_TYPES as readonly string[]).includes(type) ? type as DiagramType : undefined,
+            series,
           });
           break;
         }
@@ -419,7 +435,8 @@ export function buildPrompt(req: OmpRequest): string {
   const fileRefs = req.files?.length ? `\nReferenced files: ${req.files.map(f => `@${f}`).join(' ')}` : '';
   return [
     'You are editing a diagram-design compatible editorial diagram. Respond ONLY with JSON: {"ops": [...], "notes": "..."}.',
-    `Ops vocabulary: add_node{id,label,sublabel,tag,role,status,icon,align,fontSize,x,y,w,h,zone}, update_node{id,...}, move_node{id,x,y}, resize_node{id,w,h,x,y}, remove_node{id}, add_edge{id,source,target,label,style,bidirectional,sourceDir,targetDir}, update_edge{id,...}, remove_edge{id}, add_zone{id,label,x,y,w,h,parent,meta,icon,style,align,fontSize,cutout:{corner,w,h},points}, update_zone{id,...}, move_zone{id,dx,dy}, resize_zone{id,w,h,x,y}, remove_zone{id}, update_meta{title,subtitle,detail,legend}.`,
+    `Ops vocabulary: add_node{id,label,sublabel,tag,role,status,icon,align,fontSize,x,y,w,h,zone}, update_node{id,...}, move_node{id,x,y}, resize_node{id,w,h,x,y}, remove_node{id}, add_edge{id,source,target,label,style,bidirectional,sourceDir,targetDir}, update_edge{id,...}, remove_edge{id}, add_zone{id,label,x,y,w,h,parent,meta,icon,style,align,fontSize,cutout:{corner,w,h},points}, update_zone{id,...}, move_zone{id,dx,dy}, resize_zone{id,w,h,x,y}, remove_zone{id}, update_meta{title,subtitle,detail,legend,type,series}. Series is [{id,label,values:number[],color?}].`,
+    `Visual types: ${DIAGRAM_TYPES.join(', ')}. Use update_meta.type to select the visual grammar without changing pinned graph positions.`,
     `CRITICAL: never move pinned nodes (pinned:true) unless the user explicitly asks for a full re-layout. Preserve every existing node/zone id unless removing.`,
     `PLACEMENT & PROPORTIONAL SIZING: x/y/w/h MUST be multiples of 4 (4px grid) with >=24px clearance between unrelated nodes and >=32px header room inside zones. Do NOT make every box identical 160x72 — size each box proportionally to its diagram role and container grid (e.g. tall left-column anchor actors spanning multiple target zones h=160..300; full-width spanning nodes filling zone inner width above 2-up/3-up sibling columns; compact uniform stacks h=36..44 for service lists; min node size 64x32). Set optional fontSize (8-24, omit for auto-fit) when hierarchy or dense compact cards benefit from it.`,
     budget,

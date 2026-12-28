@@ -613,6 +613,16 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [undo, redo, doExport, doTidy, doFit, linkedHtml, saveBackHtml, openOmp, REDRAW_PROMPT]);
 
+  const changeType = useCallback((type: DiagramType) => {
+    mutate([{ op: 'update_meta', type }]);
+    setToast(`visual type: ${type}`);
+  }, [mutate]);
+
+  const setSeries = useCallback((values: number[]) => {
+    const clean = values.map(v => Number.isFinite(v) ? v : 0);
+    mutate([{ op: 'update_meta', series: [{ id: 'series-1', label: irRef.current.meta.title || 'Series', values: clean, color: 'accent' }] }]);
+  }, [mutate]);
+
   const rule = theme === 'dark' ? 'rgba(245,245,245,0.12)' : 'rgba(45,49,66,0.12)';
   const paper = theme === 'dark' ? '#2d3142' : '#f5f5f5';
   const ink = theme === 'dark' ? '#f5f5f5' : '#2d3142';
@@ -630,6 +640,7 @@ export function App() {
     { label: 'New blank diagram (clear canvas)', key: '', run: () => void newDiagram() },
     { label: 'Add zone / container', key: '', run: () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined) },
     { label: 'Toggle detail mode (balanced/faithful)', key: '', run: toggleDetail },
+    ...DIAGRAM_TYPES.map(type => ({ label: `Visual type: ${type}`, key: '', run: () => changeType(type) })),
     { label: 'Open HTML ADR…', key: '', run: openHtmlFile },
     ...(linkedHtml ? [{ label: 'Save back to HTML ADR', key: '⌘S', run: () => void saveBackHtml() }] : []),
     { label: 'Tidy layout', key: 'T', run: doTidy },
@@ -648,7 +659,7 @@ export function App() {
     { label: 'Save JSON', key: '', run: () => doExport('json') },
     { label: 'Undo', key: '⌘Z', run: undo },
     { label: 'Redo', key: '⇧⌘Z', run: redo },
-  ], [newDiagram, addZone, selection, ir.zones, toggleDetail, openHtmlFile, linkedHtml, saveBackHtml, doTidy, doFit, doExport, undo, redo, doImport, triggerRename, openJson, openOmp, REDRAW_PROMPT]);
+  ], [newDiagram, addZone, selection, ir.zones, toggleDetail, changeType, openHtmlFile, linkedHtml, saveBackHtml, doTidy, doFit, doExport, undo, redo, doImport, triggerRename, openJson, openOmp, REDRAW_PROMPT]);
 
   const filteredCommands = paletteCommands.filter(c => c.label.toLowerCase().includes(paletteQuery.toLowerCase()));
 
@@ -830,8 +841,10 @@ export function App() {
 
       {/* canvas + drawer */}
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-        <Canvas ir={ir} onChange={mutate} selection={selection} onSelect={setSelection} theme={theme}
-          renameTrigger={renameTrigger} onRenameDone={() => setRenameTrigger(null)} highlight={highlight} />
+        {isChartType(ir.type) ? <ChartPreview ir={ir} /> : (
+          <Canvas ir={ir} onChange={mutate} selection={selection} onSelect={setSelection} theme={theme}
+            renameTrigger={renameTrigger} onRenameDone={() => setRenameTrigger(null)} highlight={highlight} />
+        )}
         {showOmp && (
           <OmpPanel
             ir={ir} pendingOps={pendingOps} status={ompStatus} statusMsg={ompMsg} elapsed={elapsed}
@@ -846,11 +859,11 @@ export function App() {
         )}
 
         {/* inspector pill */}
-        <div data-testid="inspector-pill" style={{
+        {!isChartType(ir.type) && <div data-testid="inspector-pill" style={{
           position: 'absolute', right: 16, bottom: 14, fontFamily: mono, fontSize: 10,
           color: geoOK ? muted : accent, background: paper, border: `1px solid ${geoOK ? rule : accent}`,
           borderRadius: 4, padding: '4px 8px', pointerEvents: 'none',
-        }}>{pill}</div>
+        }}>{pill}</div>}
 
         {/* toast (sits cleanly above bottom-left zoom controls) */}
         {toast && (

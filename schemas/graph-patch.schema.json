@@ -201,7 +201,20 @@
         "title": { "type": "string", "maxLength": 80 },
         "subtitle": { "type": "string", "maxLength": 120 },
         "detail": { "enum": ["balanced", "faithful", "simplified"] },
-        "legend": { "type": "boolean" }
+        "legend": { "type": "boolean" },
+        "type": { "enum": ["architecture", "it-current-state", "flowchart", "sequence", "state-machine", "er", "timeline", "swimlane", "quadrant", "radar", "polar", "loop", "nested", "tree", "org-chart", "layer-stack", "venn", "pyramid", "bar", "waterfall", "treemap", "heatmap", "line", "gantt", "scatter", "high-level", "process", "medallion", "data-flow", "dp-integration", "dp-security-matrix", "sankey", "fishbone", "wardley", "kanban", "user-journey", "deployment", "dependency", "uml-class", "story-map", "db-schema"] },
+        "series": {
+          "type": "array", "maxItems": 12,
+          "items": {
+            "type": "object", "required": ["id", "label", "values"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
+              "label": { "type": "string", "maxLength": 80 },
+              "values": { "type": "array", "maxItems": 64, "items": { "type": "number" } },
+              "color": { "enum": ["accent", "link", "muted"] }
+            }
+          }
+        }
       }
     }
   }

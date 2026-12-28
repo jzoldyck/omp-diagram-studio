@@ -7,7 +7,10 @@ export const PATCH_SCHEMA = {
   properties: {
     ops: {
       type: 'array',
-      items: { type: 'object', required: ['op'], properties: { op: { type: 'string' } } },
+        items: {
+          type: 'object', required: ['op'],
+          properties: { op: { type: 'string' }, type: { type: 'string' }, series: { type: 'array' } },
+        },
     },
     notes: { type: 'string' },
   },

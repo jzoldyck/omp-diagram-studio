@@ -15,6 +15,7 @@ import {
   type Skin,
 } from '../app/skin';
 import { wrapEmbeddedDiagram } from './html-roundtrip';
+import { isChartType, renderChartSvg } from './chart-render';
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -35,6 +36,11 @@ function usedStatuses(ir: DiagramIR): Exclude<NodeStatus, 'default'>[] {
 
 /** Render the IR to a standalone SVG string (diagram-design spec: title/desc → defs → bg → zones → arrows → nodes → labels → legend). */
 export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: string }): RenderedDiagram {
+  if (isChartType(ir.type)) {
+    const chart = renderChartSvg(ir);
+    const slug = (opts?.slug ?? 'chart').slice(0, 32);
+    return { svg: chart.replace('<svg ', `<svg data-diagram-type="${ir.type}" `), width: 880, height: 520, slug };
+  }
   const dark = ir.meta.theme === 'dark';
   const skin: Skin = dark ? DARK_SKIN : LIGHT_SKIN;
   const { routes } = routeAll(ir);

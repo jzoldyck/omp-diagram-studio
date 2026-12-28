@@ -12,6 +12,16 @@
 
 </details>
 
+## Visual-type coverage (2026-12-29 review)
+
+The toolbar `TYPE` selector exposes all 41 `diagram-design` visual-type names and updates Diagram IR metadata through undoable `update_meta` ops. This is **not** a claim of 41 dedicated renderers.
+
+- Graph editor: existing nodes, zones, edges, pins, routing, and exports remain available for graph-style types.
+- Dedicated numeric SVG renderer: `bar`, `waterfall`, `line`, `scatter`, `heatmap`, `treemap`, `radar`, `polar`, `pyramid`, `venn`, and `sankey`.
+- Chart values are edited in the `VALUES` field and stored in `meta.series`; no values are fabricated for saved diagrams.
+- Chart SVG exports include accessible `<title>`/`<desc>` and type-specific geometry.
+- The other 30 declared types still use the generic graph canvas and need dedicated diagram-design renderers before full 41-type visual support can be claimed.
+
 ## Quick start
 
 Requirements: Node.js 22+ (24+ recommended). Optional: [`omp`](https://github.com/can1357/oh-my-pi) CLI for live AI co-editing (all drafting, routing, tidy, theming, and export work 100% offline without `omp`).

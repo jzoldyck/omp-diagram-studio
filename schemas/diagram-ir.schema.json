@@ -6,7 +6,7 @@
   "properties": {
     "version": { "const": 1 },
     "type": {
-      "enum": ["architecture", "flowchart", "data-flow", "layer-stack", "swimlane", "nested", "deployment"]
+      "enum": ["architecture", "it-current-state", "flowchart", "sequence", "state-machine", "er", "timeline", "swimlane", "quadrant", "radar", "polar", "loop", "nested", "tree", "org-chart", "layer-stack", "venn", "pyramid", "bar", "waterfall", "treemap", "heatmap", "line", "gantt", "scatter", "high-level", "process", "medallion", "data-flow", "dp-integration", "dp-security-matrix", "sankey", "fishbone", "wardley", "kanban", "user-journey", "deployment", "dependency", "uml-class", "story-map", "db-schema"]
     },
     "meta": {
       "type": "object",
@@ -17,7 +17,21 @@
         "theme": { "enum": ["light", "dark"], "default": "light" },
         "skin": { "type": "string", "default": "default" },
         "detail": { "enum": ["balanced", "faithful", "simplified"], "default": "balanced" },
-        "legend": { "type": "boolean" }
+        "legend": { "type": "boolean" },
+        "series": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "values"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
+              "label": { "type": "string", "maxLength": 80 },
+              "values": { "type": "array", "maxItems": 64, "items": { "type": "number" } },
+              "color": { "enum": ["accent", "link", "muted"] }
+            }
+          }
+        }
       }
     },
     "zones": {

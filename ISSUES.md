@@ -1,5 +1,12 @@
 # ISSUES.md — bugs found & fixed across break-it rounds
 
+## Autonomous review 2026-12-29
+- **[FIXED] Type selector was not wired** — added all 41 type names to IR, toolbar, palette, schemas, omp metadata validation, undo/redo.
+- **[FIXED] Chart preview duplicated inspector controls** — chart mode now owns its data bar and hides graph-only inspector/pill controls.
+- **[FIXED] Generic chart geometry and missing accessibility** — dedicated numeric SVG geometry for 11 chart types; added `<title>`/`<desc>`, radar polygons, polar rings/rays, waterfall carry geometry, heatmap bindings, treemap shares, pyramid trapezoids, Sankey ribbons.
+- **[OPEN] Full 41-type renderer coverage** — 30 non-chart types still use the generic graph canvas. Do not claim complete diagram-design visual-type support until dedicated renderers and type-specific tests exist.
+- **[VERIFIED] Browser polish** — five rounds passed for type switching, chart values, undo/redo, Thai long labels, reduced motion, narrow/wide viewports, and console errors. Screenshots are in `screenshots/review-*.png`.
+
 ## Round 1 (drive-through)
 - **[FIXED] Inline editor never opened on trusted click** — React 19 pointer delegation worked, but the
   following `click` event moved focus away and `onBlur` cancelled the new editor instantly.
