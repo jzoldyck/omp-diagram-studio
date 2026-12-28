@@ -144,6 +144,34 @@ export function renderTypeSvg(ir: DiagramIR): string {
       parts.push(`<g data-${type === 'db-schema' ? 'schema-table' : type === 'er' ? 'er-entity' : 'uml-class'}="${esc(n.id)}"><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${h}" rx="6" fill="${n.role === 'focal' ? skin.accentTint : skin.paper}" stroke="${n.role === 'focal' ? skin.accent : skin.ink}"/><rect x="${n.x}" y="${n.y}" width="${n.w}" height="36" rx="6" fill="${n.role === 'focal' ? skin.accentTint : skin.zoneFill}"/><text x="${n.x + n.w / 2}" y="${n.y + 23}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text>${rows.map((r, i) => `<text x="${n.x + 12}" y="${n.y + 58 + i * 24}" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(r)}</text>`).join('')}</g>`);
     });
     es.forEach((e, i) => parts.push(link(e, boxes.map(n => ({ ...n, h: Math.max(n.h, 64 + (n.sublabel ?? '').split('\n').filter(Boolean).length * 24) })), skin, i)));
+  } else if (type === 'it-current-state') {
+    // IT-current-state grammar: legacy phases/flow zones with labeled file handoffs.
+    const phases = ir.zones.length ? ir.zones : [
+      { id: 'collection', label: 'COLLECTION', x: 40, y: 76, w: 280, h: 404 },
+      { id: 'processing', label: 'PROCESSING', x: 340, y: 76, w: 600, h: 404 },
+      { id: 'dissemination', label: 'DISSEMINATION', x: 960, y: 76, w: 280, h: 404 },
+    ];
+    parts.push(`<g data-it-current-state="legacy-landscape"><rect x="24" y="64" width="1232" height="424" rx="8" fill="none" stroke="${skin.ruleSolid}" stroke-dasharray="4,4"/><text x="40" y="52" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}" letter-spacing="0.14em">LEGACY LANDSCAPE · BEFORE THE PLATFORM</text></g>`);
+    phases.slice(0, 4).forEach(z => parts.push(`<g data-it-phase="${esc(z.id)}"><rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="8" fill="${skin.zoneFill}" stroke="${skin.zoneStroke}"/><text x="${z.x + 16}" y="${z.y + 24}" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}" letter-spacing="0.14em">${esc(z.label.toUpperCase())}</text></g>`));
+    const placed: Box[] = ns.map(n => {
+      const phase = phases.find(z => n.zone === z.id) ?? phases[Math.min(phases.length - 1, Math.floor(ns.indexOf(n) / 2))];
+      const row = ns.filter(m => m.zone === (phase.id)).indexOf(n);
+      const fallbackRow = ns.indexOf(n) % 2;
+      return { ...n, x: phase.x + 20, y: phase.y + 48 + (row < 0 ? fallbackRow : row) * 112, w: phase.w - 40, h: 72 };
+    });
+    es.slice(0, 8).forEach(e => {
+      const s = placed.find(b => b.id === e.source), t = placed.find(b => b.id === e.target);
+      if (!s || !t) return;
+      const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const sx = s.x + s.w, sy = s.y + s.h / 2, tx = t.x, ty = t.y + t.h / 2;
+      const midX = sx + Math.max(24, (tx - sx) / 2);
+      const d = tx >= sx ? `M ${sx} ${sy} H ${midX - 8} Q ${midX} ${sy} ${midX} ${sy + 8} V ${ty - 8} Q ${midX} ${ty} ${midX + 8} ${ty} H ${tx}` : `M ${sx} ${sy} V ${sy + 40} H ${tx - 40} V ${ty}`;
+      const label = (e.label ?? 'FILE').toUpperCase();
+      parts.push(`<g data-it-handoff="${esc(e.id)}" data-handoff-label="${esc(label)}"><path d="${d}" fill="none" stroke="${color}" stroke-width="${e.style === 'accent' ? 1.4 : 1.2}"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/><rect x="${sx + 8}" y="${sy - 22}" width="${label.length * 6 + 12}" height="14" rx="2" fill="${skin.paper}"/><text x="${sx + 14}" y="${sy - 12}" fill="${color}" font-size="8" font-weight="600" font-family="${skin.fonts.mono}" letter-spacing="0.08em">${esc(label)}</text></g>`);
+    });
+    placed.forEach(n => parts.push(box(n, skin, n.id === 'shared-drive' ? 'shared-drive-bottleneck' : 'legacy-component')));
+    parts.push(`<g data-it-bottleneck="shared-drive"><rect x="360" y="132" width="560" height="24" rx="4" fill="none" stroke="${skin.accent}" stroke-dasharray="4,3"/><text x="640" y="124" text-anchor="middle" fill="${skin.accent}" font-size="8" font-family="${skin.fonts.mono}" letter-spacing="0.08em">SHARED-DRIVE BOTTLENECK · MANUAL FILE HANDOFFS</text></g>`);
   } else if (type === 'dp-security-matrix') {
     const components = ns.filter(n => ['keycloak', 'minio', 'trino'].includes(n.id) || (!['admins', 'engineers', 'consumers', 'full', 'rw', 'select'].includes(n.id) && n.y >= 140));
     const roles = ns.filter(n => ['admins', 'engineers', 'consumers'].includes(n.id));

@@ -104,6 +104,17 @@ describe('remaining visual type coverage', () => {
     expect(story).toContain('RELEASE CUT');
   });
 
+  it('renders it-current-state as legacy phases with labeled file handoffs and a shared-drive bottleneck', () => {
+    const svg = renderTypeSvg(typeStarter('it-current-state')!);
+    expect(svg).toContain('data-it-current-state="legacy-landscape"');
+    expect(svg).toContain('data-it-handoff="csv" data-handoff-label="CSV"');
+    expect(svg).toContain('data-it-handoff="copy" data-handoff-label="COPY"');
+    expect(svg).toContain('data-it-handoff="excel" data-handoff-label="EXCEL"');
+    expect(svg).toContain('data-it-bottleneck="shared-drive"');
+    expect(svg).toContain('data-node-kind="shared-drive-bottleneck"');
+    expect(svg).toContain('data-type-renderer="it-current-state"');
+  });
+
   it('renders schema rows and matrix cells without connector arrows', () => {
     const schema = renderTypeSvg(typeStarter('db-schema')!);
     expect(schema).toContain('data-schema-table="orders"');
