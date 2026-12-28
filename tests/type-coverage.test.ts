@@ -210,6 +210,35 @@ describe('remaining visual type coverage', () => {
     expect(matrix).not.toContain('marker-end');
   });
 
+  it('renders high-level as an ordered analytics data-stack with explicit labeled connections and orchestration context', () => {
+    const svg = renderTypeSvg(typeStarter('high-level')!);
+    // Type-specific branch marker.
+    expect(svg).toContain('data-high-level="analytics-data-stack"');
+    expect(svg).toContain('data-type-renderer="high-level"');
+    // Ordered data-stack chevron stages.
+    expect(svg).toContain('data-high-level-stage="database" data-stage-order="0"');
+    expect(svg).toContain('data-high-level-stage="ingestion" data-stage-order="1"');
+    expect(svg).toContain('data-high-level-stage="storage" data-stage-order="2"');
+    expect(svg).toContain('data-high-level-stage="query" data-stage-order="3"');
+    expect(svg).toContain('data-high-level-stage="dashboard" data-stage-order="4"');
+    // Explicit labeled connections: JDBC/write/federated/publish.
+    expect(svg).toContain('data-high-level-connection="ingest" data-connection-label="JDBC"');
+    expect(svg).toContain('data-high-level-connection="write" data-connection-label="WRITE"');
+    expect(svg).toContain('data-high-level-connection="query" data-connection-label="FEDERATED"');
+    expect(svg).toContain('data-high-level-connection="publish" data-connection-label="PUBLISH"');
+    // Deployment/orchestration context.
+    expect(svg).toContain('data-high-level-context="sources"');
+    expect(svg).toContain('data-high-level-context="cluster"');
+    expect(svg).toContain('data-high-level-orchestration="orchestration"');
+    expect(svg).toContain('>Orchestration</text>');
+    expect(svg).toContain('>Airflow</text>');
+    // No diagonal connectors in the high-level paths.
+    const paths = svg.match(/<path d="[^"]*"/g) ?? [];
+    for (const p of paths) {
+      expect(p).not.toMatch(/L \d+(\.\d+)? \d+(\.\d+)?/);
+    }
+  });
+
   it('handles empty and malformed relationship data without fake nodes', () => {
     const empty = typeStarter('er')!;
     empty.nodes = [];

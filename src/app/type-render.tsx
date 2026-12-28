@@ -337,6 +337,45 @@ export function renderTypeSvg(ir: DiagramIR): string {
     roles.forEach((r, i) => parts.push(`<g data-matrix-role="${esc(r.id)}"><rect x="${320 + i * 200}" y="80" width="180" height="64" rx="6" fill="${skin.ink}"/><text x="${410 + i * 200}" y="108" text-anchor="middle" fill="${skin.paper}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(r.label)}</text><text x="${410 + i * 200}" y="126" text-anchor="middle" fill="${skin.paper}" font-size="8" font-family="${skin.fonts.mono}">${esc(r.sublabel ?? '')}</text></g>`));
     components.forEach((n, i) => parts.push(box({ ...n, y: 180 + i * 80 }, skin, 'matrix-component')));
     ns.filter(n => ['full', 'rw', 'select'].includes(n.id)).forEach(n => parts.push(box(n, skin, 'matrix-cell')));
+  } else if (type === 'high-level') {
+    // High-level grammar: ordered analytics data-stack chevrons with explicit
+    // JDBC/write/federated/query/publish connections and deployment/orchestration context.
+    const stageIds = ['database', 'ingestion', 'storage', 'query', 'dashboard'];
+    const stages = stageIds.map(id => ns.find(n => n.id === id)).filter((n): n is typeof ns[number] => !!n);
+    const orchestration = ns.find(n => n.id === 'orchestration');
+    const contexts = ir.zones.filter(z => z.id === 'sources' || z.id === 'cluster');
+    parts.push(`<g data-high-level="analytics-data-stack">`);
+    contexts.forEach(z => parts.push(`<g data-high-level-context="${esc(z.id)}"><rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="8" fill="${skin.zoneFill}" stroke="${skin.zoneStroke}" stroke-dasharray="${z.style === 'dashed' ? '4,4' : 'none'}"/><text x="${z.x + 12}" y="${z.y + 20}" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}" letter-spacing="0.14em">${esc(z.label.toUpperCase())}</text></g>`));
+    if (orchestration) parts.push(`<g data-high-level-orchestration="${esc(orchestration.id)}"><rect x="${orchestration.x}" y="${orchestration.y}" width="${orchestration.w}" height="${orchestration.h}" rx="6" fill="${skin.zoneFill}" stroke="${skin.muted}" stroke-dasharray="4,3"/><text x="${orchestration.x + orchestration.w / 2}" y="${orchestration.y + 24}" text-anchor="middle" fill="${skin.ink}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(orchestration.label)}</text><text x="${orchestration.x + orchestration.w / 2}" y="${orchestration.y + 42}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(orchestration.sublabel ?? '')}</text></g>`);
+    // Ordered data-stack chevrons/stages.
+    const chevronW = 180, chevronH = 80, gap = 12, startX = 60, y = 150;
+    stages.forEach((n, i) => {
+      const x = startX + i * (chevronW + gap);
+      const isFocal = n.role === 'focal';
+      const fill = isFocal ? skin.accentTint : skin.paper;
+      const stroke = isFocal ? skin.accent : skin.ink;
+      const tip = i < stages.length - 1 ? 16 : 0;
+      const pts = `${x},${y} ${x + chevronW - tip},${y} ${x + chevronW},${y + chevronH / 2} ${x + chevronW - tip},${y + chevronH} ${x},${y + chevronH} ${x + tip},${y + chevronH / 2}`;
+      parts.push(`<g data-high-level-stage="${esc(n.id)}" data-stage-order="${i}"><polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${isFocal ? 1.4 : 1}"/><text x="${x + chevronW / 2}" y="${y + 32}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text><text x="${x + chevronW / 2}" y="${y + 50}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(n.sublabel ?? '')}</text></g>`);
+    });
+    // Explicit labeled connections from IR edges, orthogonal connectors.
+    es.forEach(e => {
+      const s = stages.find(n => n.id === e.source), t = stages.find(n => n.id === e.target);
+      if (!s || !t) return;
+      const si = stages.indexOf(s), ti = stages.indexOf(t);
+      const sx = startX + si * (chevronW + gap) + chevronW;
+      const tx = startX + ti * (chevronW + gap);
+      const sy = y + chevronH / 2, ty = y + chevronH / 2;
+      const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
+      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const label = (e.label ?? '').toUpperCase();
+      const midX = (sx + tx) / 2;
+      const d = tx > sx
+        ? `M ${sx} ${sy} H ${midX - 6} Q ${midX} ${sy} ${midX} ${sy + 6} V ${ty + chevronH / 2 + 20} H ${tx - 6} Q ${tx} ${ty + chevronH / 2 + 20} ${tx} ${ty + chevronH / 2 + 14} V ${ty + chevronH / 2}`
+        : `M ${sx} ${sy} V ${sy + chevronH / 2 + 20} H ${tx} V ${ty + chevronH / 2}`;
+      parts.push(`<g data-high-level-connection="${esc(e.id)}" data-connection-label="${esc(label)}"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/><rect x="${midX - label.length * 3 - 4}" y="${sy + chevronH / 2 + 8}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${midX}" y="${sy + chevronH / 2 + 17}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text></g>`);
+    });
+    parts.push(`</g>`);
   } else {
     parts.push(zones);
     es.forEach((e, i) => parts.push(link(e, boxes, skin, i)));
