@@ -1,48 +1,74 @@
 import { chromium } from 'playwright';
 import { strict as assert } from 'node:assert';
-import { rmSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
+import { DIAGRAM_TYPES, emptyIR, makeEdge, makeNode, type DiagramType } from '../../src/core/ir';
+import { typeStarter } from '../../src/app/type-starters';
+import { isChartType } from '../../src/app/chart-render';
 
 const base = 'http://127.0.0.1:4177';
 const file = '/tmp/omp-diagram-type-coverage.json';
-rmSync(file, { force: true });
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const errors: string[] = [];
 page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', e => errors.push(String(e)));
-const types = ['architecture', 'it-current-state', 'flowchart', 'sequence', 'state-machine', 'er', 'timeline', 'swimlane', 'quadrant', 'radar', 'polar', 'loop', 'nested', 'tree', 'org-chart', 'layer-stack', 'venn', 'pyramid', 'bar', 'waterfall', 'treemap', 'heatmap', 'line', 'gantt', 'scatter', 'high-level', 'process', 'medallion', 'data-flow', 'dp-integration', 'dp-security-matrix', 'sankey', 'fishbone', 'wardley', 'kanban', 'user-journey', 'deployment', 'dependency', 'uml-class', 'story-map', 'db-schema'];
+const screenshotTypes: Record<string, true> = { sequence: true, timeline: true, gantt: true, quadrant: true, loop: true, kanban: true, 'user-journey': true, 'story-map': true, 'db-schema': true, 'dp-security-matrix': true };
+
+async function load(type: DiagramType, populatedCanvas = true) {
+  const starter = ['architecture', 'flowchart', 'nested'].includes(type) ? emptyIR(`Coverage ${type}`, type) : typeStarter(type) ?? emptyIR(`Coverage ${type}`, type);
+  if (populatedCanvas && ['architecture', 'flowchart', 'nested'].includes(type)) {
+    starter.nodes.push(makeNode('Canvas content', 120, 120));
+    starter.nodes.push(makeNode('Destination', 480, 120));
+    starter.edges.push(makeEdge(starter.nodes[0].id, starter.nodes[1].id));
+  }
+  writeFileSync(file, JSON.stringify(starter));
+  await page.goto(`${base}?file=${encodeURIComponent(file)}`);
+  await page.getByTestId('diagram-type').waitFor();
+  await page.waitForFunction(value => (document.querySelector('[data-testid="diagram-type"]') as HTMLSelectElement)?.value === value, type);
+  assert.equal(await page.getByTestId('diagram-type').inputValue(), type);
+}
 
 try {
-  await page.goto(`${base}?file=${encodeURIComponent(file)}&new=1`);
-  await page.waitForSelector('[data-testid="canvas-svg"], [data-testid="type-preview"]');
-  for (const type of types) {
-    await page.getByTestId('diagram-type').selectOption(type);
-    if (['radar', 'polar', 'venn', 'pyramid', 'bar', 'waterfall', 'treemap', 'heatmap', 'line', 'scatter', 'sankey'].includes(type)) {
+  for (const type of DIAGRAM_TYPES) {
+    await load(type);
+    if (isChartType(type)) {
       await page.getByTestId('chart-preview').waitFor();
-      assert.equal(await page.locator('svg[aria-labelledby]').count() > 0, true, type);
+      const svg = page.locator('[data-testid="chart-preview"] svg');
+      assert.equal(await svg.getAttribute('data-polar-chart'), type === 'polar' ? 'true' : 'false');
+      assert.match(await svg.locator('title').textContent() ?? '', /Untitled diagram|Coverage/);
     } else if (['architecture', 'flowchart', 'nested'].includes(type)) {
       await page.getByTestId('canvas-svg').waitFor();
+      await page.getByText('Canvas content', { exact: true }).waitFor();
+      assert.equal(await page.getByText('Canvas content', { exact: true }).count(), 1);
     } else {
       await page.getByTestId('type-preview').waitFor();
       const svg = page.locator('[data-testid="type-preview"] svg');
       assert.equal(await svg.getAttribute('data-type-renderer'), type);
-      assert.equal(await svg.locator('title').count(), 1, type);
+      assert.equal(await svg.locator('title').textContent(), typeStarter(type)?.meta.title);
       assert.equal(await svg.locator('desc').count(), 1, type);
       assert.equal(await page.getByTestId('canvas-svg').count(), 0, type);
-      if (['sequence', 'timeline', 'gantt', 'quadrant', 'loop', 'kanban', 'user-journey', 'story-map', 'db-schema', 'dp-security-matrix'].includes(type)) {
-        await page.screenshot({ path: `screenshots/review-type-${type}.png`, fullPage: true });
-      }
+      const expectedNode = typeStarter(type)?.nodes[0]?.label;
+      if (expectedNode) assert.match(await svg.textContent() ?? '', new RegExp(expectedNode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      if (screenshotTypes[type]) await page.screenshot({ path: `screenshots/review-type-${type}.png`, fullPage: true });
     }
   }
-  await page.getByTestId('diagram-type').selectOption('architecture');
-  await page.waitForSelector('[data-testid="canvas-svg"]');
+
+  await load('architecture', false);
   await page.getByTestId('diagram-type').selectOption('sequence');
+  await page.getByTestId('type-preview').waitFor();
+  assert.match(await page.locator('[data-testid="type-preview"]').textContent() ?? '', /Client/);
   await page.getByTestId('undo-btn').click();
-  await page.waitForFunction(() => (document.querySelector('[data-testid="diagram-type"]') as HTMLSelectElement)?.value === 'architecture');
+  await page.getByTestId('canvas-svg').waitFor();
+  assert.equal(await page.getByTestId('diagram-type').inputValue(), 'architecture');
+  assert.equal(await page.locator('[data-testid="type-preview"]').count(), 0);
+  assert.equal(await page.locator('[data-node-id]').count(), 0);
+  assert.equal(await page.locator('[data-edge-id]').count(), 0);
   await page.getByTestId('redo-btn').click();
-  await page.waitForFunction(() => (document.querySelector('[data-testid="diagram-type"]') as HTMLSelectElement)?.value === 'sequence');
+  await page.getByTestId('type-preview').waitFor();
+  assert.equal(await page.getByTestId('diagram-type').inputValue(), 'sequence');
+  assert.match(await page.locator('[data-testid="type-preview"]').textContent() ?? '', /Client/);
   assert.deepEqual(errors, []);
-  console.log(`Verified ${types.length} types in Chromium; type-specific SVG, accessibility, undo/redo, and console clean.`);
+  console.log(`Verified ${DIAGRAM_TYPES.length} fresh diagrams in Chromium with type-specific content, accessibility, screenshots, and content-aware undo/redo.`);
 } finally {
   await browser.close();
   rmSync(file, { force: true });

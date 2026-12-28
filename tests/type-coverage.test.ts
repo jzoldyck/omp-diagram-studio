@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DIAGRAM_TYPES, type DiagramType } from '../src/core/ir';
+import { DIAGRAM_TYPES, applyOps, emptyIR, invertOps, type DiagramType } from '../src/core/ir';
 import { renderSVG } from '../src/app/export';
 import { GRAPH_BACKED_TYPES, typeStarter } from '../src/app/type-starters';
 import { isChartType } from '../src/app/chart-render';
@@ -29,6 +29,35 @@ describe('remaining visual type coverage', () => {
     expect(svg).toContain('<title');
     expect(svg).toContain('<desc');
     expect(svg).not.toContain('canvas-svg');
+  });
+
+  it('restores complete starter content through graph-op history inversion', () => {
+    const before = emptyIR('Blank', 'architecture');
+    before.nodes.push({ id: 'old', label: 'Old', role: 'backend', x: 0, y: 0, w: 160, h: 72, pinned: false, zone: null });
+    before.zones.push({ id: 'old-zone', label: 'Old zone', x: 0, y: 0, w: 300, h: 200 });
+    const starter = typeStarter('swimlane')!;
+    const { ir: changed, applied } = applyOps(before, [
+      { op: 'remove_node', id: 'old' }, { op: 'remove_zone', id: 'old-zone' },
+      ...starter.nodes.map(n => ({ op: 'add_node', ...n }) as const),
+      ...starter.zones.map(z => ({ op: 'add_zone', ...z }) as const),
+      ...starter.edges.map(e => ({ op: 'add_edge', ...e }) as const),
+      { op: 'update_meta', title: starter.meta.title, type: starter.type },
+    ]);
+    expect(changed.nodes.map(n => n.label)).toContain('Write specification');
+    expect(changed.zones.map(z => z.label)).toContain('Design');
+    const undone = applyOps(changed, invertOps(before, applied)).ir;
+    expect(undone.nodes).toEqual(before.nodes);
+    expect(undone.edges).toEqual(before.edges);
+    expect(undone.zones.map(z => ({ id: z.id, label: z.label, x: z.x, y: z.y, w: z.w, h: z.h }))).toEqual(before.zones.map(z => ({ id: z.id, label: z.label, x: z.x, y: z.y, w: z.w, h: z.h })));
+    expect(undone.meta.title).toBe(before.meta.title);
+    expect(undone.meta.theme).toBe(before.meta.theme);
+    expect(undone.type).toBe(before.type);
+  });
+
+  it('verifies timeline, swimlane, and kanban starter content', () => {
+    expect(typeStarter('timeline')?.nodes.map(n => n.label)).toEqual(['Alpha', 'Beta', 'General availability']);
+    expect(typeStarter('swimlane')?.zones.map(z => z.label)).toEqual(['Design', 'Build', 'Ship']);
+    expect(typeStarter('kanban')?.nodes.find(n => n.id === 'progress-1')?.status).toBe('retiring');
   });
 
   it('keeps the editable graph canvas for architecture, flowchart, and nested', () => {

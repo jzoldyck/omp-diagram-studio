@@ -1,7 +1,7 @@
 /** App shell: toolbar + contextual inspector + canvas + HTML ADR round-trip + omp drawer + palette. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DiagramIR, GraphOp, DetailLevel } from '../core/ir';
-import { applyOps, invertOps, emptyIR, budgetWarnings, budgetLimits, snap4 } from '../core/ir';
+import { applyOps, emptyIR, budgetWarnings, budgetLimits, snap4, DIAGRAM_TYPES, type DiagramType } from '../core/ir';
 import { Canvas } from './Canvas';
 import { InspectorBar } from './InspectorBar';
 import { OmpPanel } from './OmpPanel';
@@ -10,11 +10,14 @@ import { verifyGeometry, routeAll, type Violation } from '../core/router';
 import { mermaidToIR, excalidrawToIR } from './import';
 import { extractIrFromHtml, patchHtmlWithDiagram } from './html-roundtrip';
 import { renderSVG } from './export';
+import { ChartPreview, isChartType } from './chart-render';
+import { TypePreview, isGraphBackedType } from './type-render';
+import { typeStarter } from './type-starters';
 
 const LS_KEY = 'omp-diagram-studio:ir';
 const SAVE_DEBOUNCE_MS = 400;
 
-interface HistoryEntry { before: DiagramIR; forward: GraphOp[]; inverse: GraphOp[] }
+interface HistoryEntry { before: DiagramIR; after: DiagramIR }
 interface LinkedHtmlState {
   mode: 'server' | 'browser';
   path: string;
@@ -314,7 +317,7 @@ export function App() {
     setIr(prev => {
       const { ir: next, applied, rejected } = applyOps(prev, ops);
       if (applied.length) {
-        setHistory(h => [...h.slice(-49), { before: prev, forward: applied, inverse: invertOps(prev, applied) }]);
+        setHistory(h => [...h.slice(-49), { before: prev, after: next }]);
         setRedoStack([]);
       }
       if (rejected.length) setToast(rejected[0]);
@@ -326,7 +329,7 @@ export function App() {
     setHistory(h => {
       if (!h.length) return h;
       const last = h[h.length - 1];
-      setIr(prev => applyOps(prev, last.inverse).ir);
+      setIr(last.before);
       setRedoStack(r => [...r, last]);
       return h.slice(0, -1);
     });
@@ -336,7 +339,7 @@ export function App() {
     setRedoStack(r => {
       if (!r.length) return r;
       const last = r[r.length - 1];
-      setIr(prev => applyOps(prev, last.forward).ir);
+      setIr(last.after);
       setHistory(h => [...h, last]);
       return r.slice(0, -1);
     });
@@ -436,7 +439,7 @@ export function App() {
       const ops: GraphOp[] = tidied.nodes.map(n => ({ op: 'move_node', id: n.id, x: n.x, y: n.y }));
       setIr(prev => {
         const { applied } = applyOps(prev, ops);
-        if (applied.length) setHistory(h => [...h.slice(-49), { before: prev, forward: applied, inverse: invertOps(prev, applied) }]);
+        if (applied.length) setHistory(h => [...h.slice(-49), { before: prev, after: tidied }]);
         return tidied;
       });
       setToast(`tidied: ${moved} node${moved > 1 ? 's' : ''} re-banded (pinned nodes kept)`);
@@ -614,6 +617,18 @@ export function App() {
   }, [undo, redo, doExport, doTidy, doFit, linkedHtml, saveBackHtml, openOmp, REDRAW_PROMPT]);
 
   const changeType = useCallback((type: DiagramType) => {
+    if (isGraphBackedType(type) && irRef.current.nodes.length === 0 && irRef.current.edges.length === 0 && irRef.current.zones.length === 0) {
+      const starter = typeStarter(type);
+      if (starter) {
+        const before = irRef.current;
+        const after = { ...starter, meta: { ...starter.meta, theme: before.meta.theme, skin: before.meta.skin } };
+        setIr(after);
+        setHistory(h => [...h.slice(-49), { before, after }]);
+        setRedoStack([]);
+        setToast(`loaded ${type} starter`);
+        return;
+      }
+    }
     mutate([{ op: 'update_meta', type }]);
     setToast(`visual type: ${type}`);
   }, [mutate]);
@@ -711,10 +726,13 @@ export function App() {
       {/* toolbar: brand · edit · ai · view · file-menu · palette */}
       <div data-testid="toolbar" style={{ height: 44, borderBottom: `1px solid ${rule}`, display: 'flex', alignItems: 'center', gap: 4, padding: '0 16px', flexShrink: 0, overflowX: 'auto' }}>
         <span style={{ fontFamily: "'Instrument Serif', serif", fontSize: 15, whiteSpace: 'nowrap' }}>Drafting Table</span>
-        <span style={{ fontFamily: mono, fontSize: 9, color: muted, marginLeft: 8, letterSpacing: '0.1em', whiteSpace: 'nowrap' }}>{ir.type.toUpperCase()}</span>
+        <label style={{ fontFamily: mono, fontSize: 9, color: muted, marginLeft: 8, letterSpacing: '0.1em', whiteSpace: 'nowrap' }} htmlFor="diagram-type">TYPE</label>
+        <select id="diagram-type" data-testid="diagram-type" value={ir.type} onChange={e => changeType(e.target.value as DiagramType)} style={{ fontFamily: mono, fontSize: 9, color: ink, background: paper, border: `1px solid ${rule}`, borderRadius: 4, padding: '3px 5px', maxWidth: 150 }}>
+          {DIAGRAM_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
+        </select>
         <span style={{ flex: 1 }} />
-        {toolbarBtn('+ ZONE', () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined), 'add-zone-btn')}
-        {toolbarBtn('TIDY', doTidy, 'tidy-btn')}
+        {!isChartType(ir.type) && !isGraphBackedType(ir.type) && toolbarBtn('+ ZONE', () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined), 'add-zone-btn')}
+        {!isChartType(ir.type) && !isGraphBackedType(ir.type) && toolbarBtn('TIDY', doTidy, 'tidy-btn')}
         {toolbarBtn('FIT', doFit, 'fit-btn')}
         {toolbarBtn('UNDO', undo, 'undo-btn')}
         {toolbarBtn('REDO', redo, 'redo-btn')}
@@ -823,14 +841,21 @@ export function App() {
       )}
 
       {/* contextual inspector for selected node / zone / edge */}
-      <InspectorBar
+        {isChartType(ir.type) && (
+          <div data-testid="chart-data" style={{ padding: '6px 16px', borderBottom: `1px solid ${rule}`, display: 'flex', alignItems: 'center', gap: 8, fontFamily: mono, fontSize: 9, color: muted }}>
+            <label htmlFor="chart-values">VALUES (comma-separated)</label>
+            <input id="chart-values" data-testid="chart-values" defaultValue={(ir.meta.series?.[0]?.values ?? [12, 20, 16, 28]).join(', ')} onChange={e => setSeries(e.target.value.split(',').map(v => Number(v.trim())))} style={{ width: 280, fontFamily: mono, fontSize: 10, color: ink, background: paper, border: `1px solid ${rule}`, borderRadius: 4, padding: '4px 6px' }} />
+            <span>Used by SVG/HTML/PNG export and the canvas preview.</span>
+          </div>
+        )}
+        {!isChartType(ir.type) && !isGraphBackedType(ir.type) && <InspectorBar
         ir={ir}
         selection={selection}
         onChange={mutate}
         onAddChildZone={pid => addZone(pid)}
         onClearSelection={() => setSelection(null)}
         theme={theme}
-      />
+      />}
 
       {/* budget nudge */}
       {budget.length > 0 && (
@@ -841,7 +866,7 @@ export function App() {
 
       {/* canvas + drawer */}
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-        {isChartType(ir.type) ? <ChartPreview ir={ir} /> : (
+        {isChartType(ir.type) ? <ChartPreview ir={ir} /> : isGraphBackedType(ir.type) && !['architecture', 'flowchart', 'nested'].includes(ir.type) ? <TypePreview ir={ir} /> : (
           <Canvas ir={ir} onChange={mutate} selection={selection} onSelect={setSelection} theme={theme}
             renameTrigger={renameTrigger} onRenameDone={() => setRenameTrigger(null)} highlight={highlight} />
         )}
@@ -859,7 +884,7 @@ export function App() {
         )}
 
         {/* inspector pill */}
-        {!isChartType(ir.type) && <div data-testid="inspector-pill" style={{
+        {!isChartType(ir.type) && !isGraphBackedType(ir.type) && <div data-testid="inspector-pill" style={{
           position: 'absolute', right: 16, bottom: 14, fontFamily: mono, fontSize: 10,
           color: geoOK ? muted : accent, background: paper, border: `1px solid ${geoOK ? rule : accent}`,
           borderRadius: 4, padding: '4px 8px', pointerEvents: 'none',
