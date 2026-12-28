@@ -74,6 +74,14 @@ describe('remaining visual type coverage', () => {
     expect(svg).toContain('stroke-dasharray="3,3"');
   });
 
+  it('renders sequence messages without labels', () => {
+    const starter = typeStarter('sequence')!;
+    starter.edges[0].label = undefined;
+    let svg = '';
+    expect(() => { svg = renderTypeSvg(starter); }).not.toThrow();
+    expect(svg).not.toContain('undefined');
+  });
+
   it('renders timeline events, gantt tasks, and quadrant items', () => {
     expect(renderTypeSvg(typeStarter('timeline')!)).toContain('data-timeline-event="beta"');
     expect(renderTypeSvg(typeStarter('gantt')!)).toContain('data-gantt-task="build"');

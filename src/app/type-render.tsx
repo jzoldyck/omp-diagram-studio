@@ -71,7 +71,8 @@ export function renderTypeSvg(ir: DiagramIR): string {
       const sx = 120 + si * (1040 / Math.max(1, actors.length - 1 || 1)), tx = 120 + ti * (1040 / Math.max(1, actors.length - 1 || 1));
       const y = top + 50 + i * 42;
       const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-      parts.push(`<g data-sequence-message="${esc(e.id)}"><path d="M ${sx} ${y} H ${tx}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'})"/><rect x="${(sx + tx) / 2 - e.label!.length * 3 - 4}" y="${y - 17}" width="${e.label!.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${y - 8}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(e.label ?? '')}</text></g>`);
+      const label = e.label ?? '';
+      parts.push(`<g data-sequence-message="${esc(e.id)}"><path d="M ${sx} ${y} H ${tx}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'})"/><rect x="${(sx + tx) / 2 - label.length * 3 - 4}" y="${y - 17}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${y - 8}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text></g>`);
     });
   } else if (type === 'timeline') {
     const events = ns.slice(0, 12).sort((a, b) => a.x - b.x);
