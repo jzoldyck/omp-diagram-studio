@@ -121,6 +121,11 @@ async function main() {
     await select('a');
     await select('b', true);
     await page.getByTestId('multi-selection-bar').waitFor();
+    await assertNoNativeSelection('after multi-select a+b');
+  };
+  const assertNoNativeSelection = async (context: string) => {
+    const selectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+    assert.equal(selectedText, '', `no browser native text selection (${context}), got: ${JSON.stringify(selectedText)}`);
   };
   const click = async (testId: string) => {
     await page.getByTestId(testId).click();
@@ -154,6 +159,7 @@ async function main() {
   await load();
   await selectBoth();
   await click('auto-fit-btn');
+  await assertNoNativeSelection('after short-label auto-fit');
   const fitted = await currentIr();
   const a = await dimensions('a');
   const b = await dimensions('b');
@@ -178,14 +184,16 @@ async function main() {
   assert.deepEqual(await currentIr(), fitted, 'auto-fit redo restores exact IR');
   await page.screenshot({ path: 'screenshots/selection-auto-fit.png' });
 
-  // Text-aware compact auto-fit in BOTH vertical and horizontal zone layouts
-  const initialTextIr = textFitFixture();
-  await loadIr(initialTextIr, 'gw');
+  // Text-aware compact auto-fit in vertical layout (fresh fixture)
+  const initialVerticalIr = textFitFixture();
+  await loadIr(initialVerticalIr, 'gw');
   await select('gw');
   await select('ord', true);
   await select('cache', true);
   await page.getByTestId('multi-selection-bar').waitFor();
+  await assertNoNativeSelection('after multi-select gw+ord+cache (vertical)');
   await click('auto-fit-btn');
+  await assertNoNativeSelection('after vertical text auto-fit');
   const verticalFitted = await currentIr();
   const vZone = verticalFitted.zones.find((z: { id: string }) => z.id === 'svc');
   const vNodes = ['gw', 'ord', 'cache'].map(id => verticalFitted.nodes.find((n: { id: string }) => n.id === id));
@@ -209,36 +217,50 @@ async function main() {
   await click('auto-fit-btn');
   assert.deepEqual(await currentIr(), verticalFitted, 'repeat vertical auto-fit is a no-op');
   await click('undo-btn');
-  assert.deepEqual(await currentIr(), initialTextIr, 'vertical text auto-fit undo restores exact IR');
+  assert.deepEqual(await currentIr(), initialVerticalIr, 'vertical text auto-fit undo restores exact IR');
   await click('redo-btn');
   assert.deepEqual(await currentIr(), verticalFitted, 'vertical text auto-fit redo restores exact IR');
   await page.screenshot({ path: 'screenshots/selection-auto-fit-vertical.png' });
 
-  // Switch zone to horizontal via InspectorBar, then run EQUAL SIZE + FIT ZONE
+  // Text-aware compact auto-fit in horizontal layout (fresh fixture with unequal initial x: gw=140, cache=200, ord=460)
+  const initialHorizontalIr = textFitFixture();
+  await loadIr(initialHorizontalIr, 'gw');
   await select('svc');
   await page.getByTestId('zone-layout-direction').selectOption('horizontal');
   await page.waitForTimeout(600);
   const beforeHorizontalFit = await currentIr();
   assert.equal(beforeHorizontalFit.zones[0].layoutDirection, 'horizontal');
+  assert.deepEqual(
+    beforeHorizontalFit.nodes.map((n: { id: string; x: number }) => [n.id, n.x]),
+    [['gw', 140], ['ord', 460], ['cache', 200]],
+    'fresh horizontal fixture starts with unequal initial x positions',
+  );
   await select('gw');
   await select('ord', true);
   await select('cache', true);
   await page.getByTestId('multi-selection-bar').waitFor();
+  await assertNoNativeSelection('after multi-select gw+ord+cache (horizontal)');
   await click('auto-fit-btn');
+  await assertNoNativeSelection('after horizontal text auto-fit');
   const horizontalFitted = await currentIr();
   const hZone = horizontalFitted.zones.find((z: { id: string }) => z.id === 'svc');
-  const hNodes = ['gw', 'ord', 'cache'].map(id => horizontalFitted.nodes.find((n: { id: string }) => n.id === id));
+  // Spatial ordering sorts horizontal children by initial x: gw (140) -> cache (200) -> ord (460)
+  const hOrderedIds = ['gw', 'cache', 'ord'] as const;
+  const hNodes = hOrderedIds.map(id => horizontalFitted.nodes.find((n: { id: string }) => n.id === id));
   assert.equal(hNodes[0].w, hNodes[1].w, 'horizontal text auto-fit equal widths (1-2)');
   assert.equal(hNodes[1].w, hNodes[2].w, 'horizontal text auto-fit equal widths (2-3)');
   assert.equal(hNodes[0].h, hNodes[1].h, 'horizontal text auto-fit equal heights (1-2)');
   assert.equal(hNodes[1].h, hNodes[2].h, 'horizontal text auto-fit equal heights (2-3)');
+  assert(hNodes[0].w < 300 && hNodes[0].h < 100, `horizontal text auto-fit shrinks oversized boxes (got ${hNodes[0].w}x${hNodes[0].h})`);
   assert.equal(hZone.x, 80, 'horizontal zone x anchored');
   assert.equal(hZone.y, 80, 'horizontal zone y anchored');
   assert.equal(hZone.w, hNodes[0].w * 3 + 32 + 32, 'horizontal zone width fits children');
   assert.equal(hZone.h, hNodes[0].h + 48, 'horizontal zone height fits children');
   for (let i = 0; i < hNodes.length; i++) {
-    assert.equal(hNodes[i].x, hZone.x + 16 + i * (hNodes[0].w + 16), `horizontal child ${hNodes[i].id} x arranged left-to-right`);
+    assert.equal(hNodes[i].x, hZone.x + 16 + i * (hNodes[0].w + 16), `horizontal child ${hNodes[i].id} x in spatial order gw->cache->ord`);
     assert.equal(hNodes[i].y, hZone.y + 32, `horizontal child ${hNodes[i].id} y aligned below zone header`);
+    assert(hNodes[i].x >= hZone.x + 16 && hNodes[i].x + hNodes[i].w <= hZone.x + hZone.w - 16, `${hNodes[i].id} horizontally inside fitted zone`);
+    assert(hNodes[i].y >= hZone.y + 32 && hNodes[i].y + hNodes[i].h <= hZone.y + hZone.h - 16, `${hNodes[i].id} vertically inside fitted zone`);
   }
   await verifyOneLineSvgFit('gw', 'Authentication Gateway', 'TLS 1.3 · edge');
   await verifyOneLineSvgFit('ord', 'Order Processing Service', 'gRPC · primary-cluster.internal');
@@ -278,6 +300,7 @@ async function main() {
   await select('a', true);
   await select('b', true);
   assert(await page.getByTestId('multi-selection-bar').isVisible(), 'multi-selection active before resize');
+  await assertNoNativeSelection('after multi-select group+a+b');
   assert(await page.getByTestId('resize-group').isVisible(), 'zone resize handles visible');
   const beforeResize = await currentIr();
   const handle = await page.getByTestId('resize-group').boundingBox();

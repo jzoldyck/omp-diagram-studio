@@ -744,7 +744,17 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
       <svg
         ref={svgRef}
         data-testid="canvas-svg"
-        style={{ width: '100%', height: '100%', touchAction: 'none', cursor: (drag || isPanning) ? 'grabbing' : handActive ? 'grab' : 'default' }}
+        style={{
+          width: '100%', height: '100%', touchAction: 'none',
+          userSelect: 'none', WebkitUserSelect: 'none',
+          cursor: (drag || isPanning) ? 'grabbing' : handActive ? 'grab' : 'default',
+        }}
+        onMouseDown={e => {
+          if (e.shiftKey || e.metaKey || e.ctrlKey) {
+            e.preventDefault();
+            window.getSelection()?.removeAllRanges();
+          }
+        }}
         onPointerDown={onCanvasDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
