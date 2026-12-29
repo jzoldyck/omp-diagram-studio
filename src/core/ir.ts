@@ -740,6 +740,173 @@ export function isNodeInZone(n: NodeIR, z: ZoneIR): boolean {
   return pointInPolygon(cx, cy, zonePolygonPoints(z));
 }
 
+const ENTITY_ID_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+
+/** Collect a zone and all of its ancestor zone IDs (cycle-safe). */
+export function ancestorZoneIds(zones: ZoneIR[], zoneId?: string | null): Set<string> {
+  const out = new Set<string>();
+  if (!zoneId) return out;
+  const byId = new Map(zones.map(z => [z.id, z]));
+  let cur = byId.get(zoneId);
+  while (cur && !out.has(cur.id)) {
+    out.add(cur.id);
+    cur = cur.parent ? byId.get(cur.parent) : undefined;
+  }
+  return out;
+}
+
+/** Deterministic unique zone ID derived from a node ID, avoiding collisions with all zones and nodes. */
+export function deriveZoneIdForNode(ir: DiagramIR, nodeId: string): string {
+  const used = new Set<string>([
+    ...ir.zones.map(z => z.id),
+    ...ir.nodes.filter(n => n.id !== nodeId).map(n => n.id),
+  ]);
+  const safeBase = nodeId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const prefix = safeBase.startsWith('z_') ? '' : 'z_';
+  const base = `${prefix}${safeBase}`.slice(0, 36) || 'z_zone';
+  if (!used.has(base)) return base;
+  for (let i = 2; i < 1000; i++) {
+    const suffix = `_${i}`;
+    const candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return uid('z_');
+}
+
+function nodeToZoneStyle(node: Pick<NodeIR, 'status' | 'role'>): ZoneStyle | undefined {
+  if (node.status === 'retiring' || node.status === 'target' || node.status === 'proposed' || node.status === 'active') {
+    return node.status;
+  }
+  if (node.role === 'optional' || node.role === 'security') return 'dashed';
+  return undefined;
+}
+
+function nodeToZoneMeta(node: Pick<NodeIR, 'sublabel' | 'tag'>): string | undefined {
+  const firstSub = node.sublabel?.split('\n').map(line => line.trim()).find(Boolean);
+  const tag = node.tag?.trim();
+  const raw = tag && firstSub ? `${tag} · ${firstSub}` : (firstSub || tag);
+  return raw ? raw.slice(0, 40) : undefined;
+}
+
+export interface ConvertNodeToZonePlan {
+  node: NodeIR;
+  nodeIndex: number;
+  zone: ZoneIR;
+  childNodeIds: string[];
+  childZoneIds: string[];
+  reconnectedEdgeIds: string[];
+}
+
+/**
+ * Plan converting a node into a valid ZoneIR, capturing geometrically enclosed child nodes/zones
+ * and all incident edges that will reconnect to the new zone. Returns null if invalid.
+ */
+export function planConvertNodeToZone(
+  ir: DiagramIR,
+  nodeId: string,
+  preferredZoneId?: string,
+): ConvertNodeToZonePlan | null {
+  const nodeIndex = ir.nodes.findIndex(n => n.id === nodeId);
+  if (nodeIndex < 0) return null;
+  if (ir.zones.length >= MAX_ZONES) return null;
+
+  const node = ir.nodes[nodeIndex];
+  const zoneId = preferredZoneId !== undefined ? preferredZoneId : deriveZoneIdForNode(ir, node.id);
+  if (!ENTITY_ID_RE.test(zoneId)) return null;
+  if (ir.zones.some(z => z.id === zoneId) || ir.nodes.some(n => n.id === zoneId)) return null;
+
+  const zonesById = new Map(ir.zones.map(z => [z.id, z]));
+  const parentZoneId = node.zone && zonesById.has(node.zone) ? node.zone : null;
+  const ancestors = ancestorZoneIds(ir.zones, parentZoneId);
+
+  const nodeRight = node.x + node.w;
+  const nodeBottom = node.y + node.h;
+  const nodeArea = Math.max(1, node.w * node.h);
+
+  // Child zones: strictly smaller sibling/top-level zones wholly enclosed by the node's footprint
+  const childZoneIds: string[] = [];
+  for (const z of ir.zones) {
+    if (ancestors.has(z.id)) continue;
+    const eligibleParent = (z.parent ?? null) === parentZoneId || !z.parent;
+    if (!eligibleParent) continue;
+    const inside = z.x >= node.x && z.y >= node.y && z.x + z.w <= nodeRight && z.y + z.h <= nodeBottom;
+    if (inside && z.w * z.h < nodeArea) {
+      childZoneIds.push(z.id);
+    }
+  }
+  const childZoneDescendants = new Set<string>();
+  for (const czid of childZoneIds) {
+    for (const did of descendantZoneIds(ir.zones, czid)) childZoneDescendants.add(did);
+  }
+
+  // Child nodes: other nodes whose center falls inside the node's footprint and are not inside an unrelated zone
+  const childNodeIds: string[] = [];
+  for (const other of ir.nodes) {
+    if (other.id === node.id) continue;
+    if (other.zone && childZoneDescendants.has(other.zone)) continue;
+    const cx = other.x + other.w / 2;
+    const cy = other.y + other.h / 2;
+    if (cx < node.x || cx > nodeRight || cy < node.y || cy > nodeBottom) continue;
+    const eligible =
+      !other.zone ||
+      other.zone === parentZoneId ||
+      ancestors.has(other.zone) ||
+      !zonesById.has(other.zone);
+    if (eligible) childNodeIds.push(other.id);
+  }
+
+  const label = node.label.trim() ? node.label : node.id;
+  const meta = nodeToZoneMeta(node);
+  const style = nodeToZoneStyle(node);
+  const icon = node.icon || undefined;
+  const align = node.align === 'left' ? 'left' : undefined;
+  const fontSize = clampFontSize(node.fontSize);
+
+  const baseX = snap4(node.x);
+  const baseY = snap4(node.y);
+  const baseW = Math.max(MIN_ZONE_W, snap4(node.w));
+  const baseH = Math.max(MIN_ZONE_H, snap4(node.h));
+
+  const isRich = Boolean(icon || meta || parentZoneId || fontSize || childZoneIds.length > 0);
+  const draftZone: ZoneIR = {
+    id: zoneId, label, meta, parent: parentZoneId, icon, style, align, fontSize,
+    x: baseX, y: baseY, w: baseW, h: baseH,
+  };
+  const headerTop = Math.max(32, computeZoneTypography(draftZone, isRich).headerH);
+
+  let minX = baseX;
+  let minY = baseY;
+  let maxX = baseX + baseW;
+  let maxY = baseY + baseH;
+
+  const childNodeSet = new Set(childNodeIds);
+  const childZoneSet = new Set(childZoneIds);
+  const containedBoxes = [
+    ...ir.nodes.filter(n => childNodeSet.has(n.id)).map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h })),
+    ...ir.zones.filter(z => childZoneSet.has(z.id)).map(z => ({ x: z.x, y: z.y, w: z.w, h: z.h })),
+  ];
+  for (const box of containedBoxes) {
+    minX = Math.min(minX, snap4(box.x - 16));
+    minY = Math.min(minY, snap4(box.y - headerTop));
+    maxX = Math.max(maxX, snap4(box.x + box.w + 16));
+    maxY = Math.max(maxY, snap4(box.y + box.h + 16));
+  }
+
+  const zone: ZoneIR = {
+    ...draftZone,
+    x: minX,
+    y: minY,
+    w: Math.max(MIN_ZONE_W, snap4(maxX - minX)),
+    h: Math.max(MIN_ZONE_H, snap4(maxY - minY)),
+  };
+
+  const reconnectedEdgeIds = ir.edges
+    .filter(e => e.source === node.id || e.target === node.id)
+    .map(e => e.id);
+
+  return { node, nodeIndex, zone, childNodeIds, childZoneIds, reconnectedEdgeIds };
+}
+
 export function countFocal(ir: DiagramIR) { return ir.nodes.filter(n => n.role === 'focal').length; }
 
 export function budgetLimits(detail: DetailLevel = 'balanced'): { nodes: number; edges: number; zones: number } {
@@ -767,16 +934,17 @@ export function budgetWarnings(ir: DiagramIR): string[] {
 
 // ---------- graph ops (human + AI share these) ----------
 export type GraphOp =
-  | { op: 'add_node'; id: string; label: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number; x?: number; y?: number; w?: number; h?: number; zone?: string | null }
-  | { op: 'update_node'; id: string; label?: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number | null; x?: number; y?: number; w?: number; h?: number; zone?: string | null; pinned?: boolean }
+  | { op: 'add_node'; id: string; label: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number; x?: number; y?: number; w?: number; h?: number; zone?: string | null; pinned?: boolean; index?: number; snap?: boolean; unsetZone?: boolean }
+  | { op: 'update_node'; id: string; label?: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number | null; x?: number; y?: number; w?: number; h?: number; zone?: string | null; unsetZone?: boolean; pinned?: boolean }
   | { op: 'move_node'; id: string; x: number; y: number; snap?: boolean }
   | { op: 'resize_node'; id: string; w: number; h: number; x?: number; y?: number }
   | { op: 'remove_node'; id: string }
+  | { op: 'convert_node_to_zone'; id: string; zoneId?: string }
   | { op: 'add_edge'; id: string; source: string; target: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
-  | { op: 'update_edge'; id: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
+  | { op: 'update_edge'; id: string; source?: string; target?: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
   | { op: 'remove_edge'; id: string }
   | { op: 'add_zone'; id: string; label: string; x: number; y: number; w: number; h: number; parent?: string | null; meta?: string; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; fontSize?: number; layoutDirection?: ZoneLayoutDirection; cutout?: ZoneCutout | null; points?: [number, number][] | null }
-  | { op: 'update_zone'; id: string; label?: string; meta?: string; parent?: string | null; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; fontSize?: number | null; layoutDirection?: ZoneLayoutDirection | null; cutout?: ZoneCutout | null; points?: [number, number][] | null; x?: number; y?: number; w?: number; h?: number }
+  | { op: 'update_zone'; id: string; label?: string; meta?: string; parent?: string | null; unsetParent?: boolean; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; fontSize?: number | null; layoutDirection?: ZoneLayoutDirection | null; cutout?: ZoneCutout | null; points?: [number, number][] | null; x?: number; y?: number; w?: number; h?: number }
   | { op: 'move_zone'; id: string; dx: number; dy: number }
   | { op: 'resize_zone'; id: string; w: number; h: number; x?: number; y?: number; selected?: string[] }
   | { op: 'remove_zone'; id: string }
@@ -798,6 +966,7 @@ export function humanOp(op: GraphOp): string {
     case 'move_node': return `Move node "${op.id}"`;
     case 'resize_node': return `Resize node "${op.id}" → ${op.w}×${op.h}`;
     case 'remove_node': return `Remove node "${op.id}"`;
+    case 'convert_node_to_zone': return `Convert node "${op.id}" to zone${op.zoneId ? ` "${op.zoneId}"` : ''}`;
     case 'add_edge': return `Connect "${op.source}" ${op.bidirectional ? '↔' : '→'} "${op.target}"${op.label ? ` (${op.label})` : ''}`;
     case 'update_edge': return `Update edge "${op.id}"`;
     case 'remove_edge': return `Remove edge "${op.id}"`;
@@ -884,22 +1053,30 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
   const applied: GraphOp[] = [];
   const rejected: string[] = [];
   for (const op of ops) {
+    let appliedOp: GraphOp = op;
     try {
       switch (op.op) {
         case 'add_node': {
           if (cur.nodes.some(n => n.id === op.id)) throw new Error(`node ${op.id} exists`);
-          const x = snap4(op.x ?? 400), y = snap4(op.y ?? 300);
-          const w = Math.max(MIN_NODE_W, snap4(op.w ?? DEFAULT_W));
-          const h = Math.max(MIN_NODE_H, snap4(op.h ?? DEFAULT_H));
-          cur.nodes.push({
+          const x = op.snap === false ? (op.x ?? 400) : snap4(op.x ?? 400);
+          const y = op.snap === false ? (op.y ?? 300) : snap4(op.y ?? 300);
+          const w = op.snap === false && op.w !== undefined ? op.w : Math.max(MIN_NODE_W, snap4(op.w ?? DEFAULT_W));
+          const h = op.snap === false && op.h !== undefined ? op.h : Math.max(MIN_NODE_H, snap4(op.h ?? DEFAULT_H));
+          const nextNode: NodeIR = {
             id: op.id, label: op.label, sublabel: op.sublabel, tag: op.tag,
             role: op.role ?? 'backend',
             status: op.status && op.status !== 'default' ? op.status : undefined,
             icon: op.icon || undefined,
             align: op.align,
             fontSize: clampFontSize(op.fontSize),
-            x, y, w, h, pinned: false, zone: op.zone ?? null,
-          });
+            x, y, w, h, pinned: Boolean(op.pinned),
+            ...(op.unsetZone ? {} : { zone: op.zone ?? null }),
+          };
+          if (op.index !== undefined && Number.isInteger(op.index) && op.index >= 0 && op.index <= cur.nodes.length) {
+            cur.nodes.splice(op.index, 0, nextNode);
+          } else {
+            cur.nodes.push(nextNode);
+          }
           break;
         }
         case 'update_node': {
@@ -915,7 +1092,8 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.fontSize !== undefined) n.fontSize = clampFontSize(op.fontSize);
           if (op.w !== undefined) n.w = Math.max(MIN_NODE_W, snap4(op.w));
           if (op.h !== undefined) n.h = Math.max(MIN_NODE_H, snap4(op.h));
-          if (op.zone !== undefined) n.zone = op.zone;
+          if (op.unsetZone) delete n.zone;
+          else if (op.zone !== undefined) n.zone = op.zone;
           if (op.x !== undefined) n.x = snap4(op.x);
           if (op.y !== undefined) n.y = snap4(op.y);
           if (op.pinned !== undefined) n.pinned = op.pinned;
@@ -946,6 +1124,34 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           cur.edges = cur.edges.filter(e => e.source !== op.id && e.target !== op.id);
           break;
         }
+        case 'convert_node_to_zone': {
+          if (!cur.nodes.some(n => n.id === op.id)) throw new Error(`node ${op.id} missing`);
+          if (cur.zones.length >= MAX_ZONES) throw new Error(`max ${MAX_ZONES} zones`);
+          if (op.zoneId !== undefined) {
+            if (!ENTITY_ID_RE.test(op.zoneId)) throw new Error(`invalid zone id ${op.zoneId}`);
+            if (cur.zones.some(z => z.id === op.zoneId) || cur.nodes.some(n => n.id === op.zoneId)) {
+              throw new Error(`zone ${op.zoneId} exists`);
+            }
+          }
+          const plan = planConvertNodeToZone(cur, op.id, op.zoneId);
+          if (!plan) throw new Error(`cannot convert node ${op.id}`);
+          cur.zones.push(plan.zone);
+          const childNodeSet = new Set(plan.childNodeIds);
+          const childZoneSet = new Set(plan.childZoneIds);
+          for (const child of cur.nodes) {
+            if (childNodeSet.has(child.id)) child.zone = plan.zone.id;
+          }
+          for (const childZone of cur.zones) {
+            if (childZoneSet.has(childZone.id)) childZone.parent = plan.zone.id;
+          }
+          for (const edge of cur.edges) {
+            if (edge.source === op.id) edge.source = plan.zone.id;
+            if (edge.target === op.id) edge.target = plan.zone.id;
+          }
+          cur.nodes.splice(plan.nodeIndex, 1);
+          appliedOp = { op: 'convert_node_to_zone', id: op.id, zoneId: plan.zone.id };
+          break;
+        }
         case 'add_edge': {
           if (cur.edges.some(e => e.id === op.id)) throw new Error(`edge ${op.id} exists`);
           if (!hasEndpoint(cur, op.source)) throw new Error(`source ${op.source} missing`);
@@ -962,6 +1168,10 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
         case 'update_edge': {
           const e = cur.edges.find(e => e.id === op.id);
           if (!e) throw new Error(`edge ${op.id} missing`);
+          if (op.source !== undefined && !hasEndpoint(cur, op.source)) throw new Error(`source ${op.source} missing`);
+          if (op.target !== undefined && !hasEndpoint(cur, op.target)) throw new Error(`target ${op.target} missing`);
+          if (op.source !== undefined) e.source = op.source;
+          if (op.target !== undefined) e.target = op.target;
           if (op.label !== undefined) e.label = op.label || undefined;
           if (op.style !== undefined) e.style = op.style;
           if (op.bidirectional !== undefined) e.bidirectional = op.bidirectional || undefined;
@@ -1021,7 +1231,8 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.align !== undefined) z.align = op.align;
           if (op.fontSize !== undefined) z.fontSize = clampFontSize(op.fontSize);
           if (op.layoutDirection !== undefined) z.layoutDirection = op.layoutDirection ?? undefined;
-          if (op.parent !== undefined) z.parent = op.parent;
+          if (op.unsetParent) delete z.parent;
+          else if (op.parent !== undefined) z.parent = op.parent;
           if (op.x !== undefined) z.x = snap4(op.x);
           if (op.y !== undefined) z.y = snap4(op.y);
           if (op.w !== undefined) z.w = Math.max(MIN_ZONE_W, snap4(op.w));
@@ -1193,7 +1404,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           break;
         }
       }
-      applied.push(op);
+      applied.push(appliedOp);
     } catch (err) {
       rejected.push(`${op.op} ${'id' in op ? op.id : ''}: ${(err as Error).message}`);
     }
@@ -1267,10 +1478,61 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         });
         break;
       }
+      case 'convert_node_to_zone': {
+        const plan = planConvertNodeToZone(before, op.id, op.zoneId);
+        if (plan) {
+          const n = plan.node;
+          inv.push({
+            op: 'add_node',
+            id: n.id,
+            label: n.label,
+            sublabel: n.sublabel,
+            tag: n.tag,
+            role: n.role,
+            status: n.status,
+            icon: n.icon,
+            align: n.align,
+            fontSize: n.fontSize,
+            x: n.x,
+            y: n.y,
+            w: n.w,
+            h: n.h,
+            pinned: n.pinned,
+            snap: false,
+            index: plan.nodeIndex,
+            ...(n.zone === undefined ? { unsetZone: true } : { zone: n.zone }),
+          });
+          for (const eid of plan.reconnectedEdgeIds) {
+            const e = before.edges.find(item => item.id === eid);
+            if (e) inv.push({ op: 'update_edge', id: e.id, source: e.source, target: e.target });
+          }
+          for (const cid of plan.childNodeIds) {
+            const c = before.nodes.find(item => item.id === cid);
+            if (c) inv.push({
+              op: 'update_node',
+              id: c.id,
+              ...(c.zone === undefined ? { unsetZone: true } : { zone: c.zone }),
+            });
+          }
+          for (const czid of plan.childZoneIds) {
+            const cz = before.zones.find(item => item.id === czid);
+            if (cz) inv.push({
+              op: 'update_zone',
+              id: cz.id,
+              ...(cz.parent === undefined ? { unsetParent: true } : { parent: cz.parent }),
+            });
+          }
+          inv.push({ op: 'remove_zone', id: plan.zone.id });
+        }
+        break;
+      }
       case 'update_edge': {
         const e = before.edges.find(e => e.id === op.id);
         if (e) inv.push({
-          op: 'update_edge', id: op.id, label: e.label ?? '', style: e.style,
+          op: 'update_edge', id: op.id,
+          ...(op.source !== undefined ? { source: e.source } : {}),
+          ...(op.target !== undefined ? { target: e.target } : {}),
+          label: e.label ?? '', style: e.style,
           bidirectional: !!e.bidirectional, sourceDir: e.sourceDir, targetDir: e.targetDir,
         });
         break;

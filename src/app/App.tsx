@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DiagramIR, GraphOp, DetailLevel } from '../core/ir';
 import {
   applyOps, emptyIR, budgetWarnings, budgetLimits, snap4, DIAGRAM_TYPES, type DiagramType,
-  zonePolygonPoints, deletePolygonVertex, MIN_ZONE_POLYGON_POINTS,
+  zonePolygonPoints, deletePolygonVertex, deriveZoneIdForNode, MIN_ZONE_POLYGON_POINTS,
 } from '../core/ir';
 import { Canvas } from './Canvas';
 import { InspectorBar } from './InspectorBar';
@@ -336,7 +336,18 @@ export function App() {
       setIr(next);
     }
     if (rejected.length) setToast(rejected[0]);
+    return { applied, rejected, next };
   }, []);
+
+  const convertNodeToZone = useCallback((nodeId: string) => {
+    const zoneId = deriveZoneIdForNode(irRef.current, nodeId);
+    const { applied } = mutate([{ op: 'convert_node_to_zone', id: nodeId, zoneId }]);
+    if (applied.length) {
+      setSelection([zoneId]);
+      setEditingPolygonId(null);
+      setSelectedVertex(null);
+    }
+  }, [mutate]);
 
   const undo = useCallback(() => {
     const last = history[history.length - 1];
@@ -956,6 +967,7 @@ export function App() {
         onChange={mutate}
         onAddChildZone={pid => addZone(pid)}
         onClearSelection={() => setSelection([])}
+        onConvertNodeToZone={convertNodeToZone}
         editingPolygonId={editingPolygonId}
         selectedVertex={selectedVertex}
         onEnterPolygonEdit={enterPolygonEdit}

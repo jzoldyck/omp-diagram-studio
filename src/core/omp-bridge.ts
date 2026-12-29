@@ -181,6 +181,14 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
           ops.push({ op: 'remove_node', id });
           break;
         }
+        case 'convert_node_to_zone': {
+          const id = str('id', 40);
+          if (!id || !ID_RE.test(id)) throw new Error('convert_node_to_zone needs a valid id');
+          const zoneId = str('zoneId', 40);
+          if (zoneId !== undefined && !ID_RE.test(zoneId)) throw new Error('convert_node_to_zone zoneId must be valid id');
+          ops.push({ op: 'convert_node_to_zone', id, ...(zoneId ? { zoneId } : {}) });
+          break;
+        }
         case 'add_edge': {
           const id = str('id', 40), source = str('source', 40), target = str('target', 40);
           if (!id || !ID_RE.test(id) || !source || !target) throw new Error('add_edge needs id/source/target');
@@ -202,6 +210,8 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
           const style = str('style', 10);
           const sd = str('sourceDir', 10), td = str('targetDir', 10);
           const u: Record<string, unknown> = { op: 'update_edge', id };
+          if (op.source !== undefined) u.source = str('source', 40);
+          if (op.target !== undefined) u.target = str('target', 40);
           if (op.label !== undefined) u.label = str('label', 28);
           if (op.bidirectional !== undefined) u.bidirectional = bool('bidirectional');
           if (style !== undefined) {
@@ -514,7 +524,7 @@ export function buildPrompt(req: OmpRequest): string {
   const fileRefs = req.files?.length ? `\nReferenced files: ${req.files.map(f => `@${f}`).join(' ')}` : '';
   return [
     'You are editing a diagram-design compatible editorial diagram. Respond ONLY with JSON: {"ops": [...], "notes": "..."}.',
-    `Ops vocabulary: add_node{id,label,sublabel,tag,role,status,icon,align,fontSize,x,y,w,h,zone}, update_node{id,...}, move_node{id,x,y}, resize_node{id,w,h,x,y}, remove_node{id}, add_edge{id,source,target,label,style,bidirectional,sourceDir,targetDir}, update_edge{id,...}, remove_edge{id}, add_zone{id,label,x,y,w,h,parent,meta,icon,style,align,fontSize,cutout:{corner,w,h},points}, update_zone{id,...}, move_zone{id,dx,dy}, resize_zone{id,w,h,x,y}, remove_zone{id}, update_meta{title,subtitle,detail,legend,type,series}. Matrix ops: add_matrix_role{entity}, update_matrix_role{id,entity}, remove_matrix_role{id}, add_matrix_component{entity}, update_matrix_component{id,entity}, remove_matrix_component{id}, upsert_matrix_cell{cell:{componentId,roleId,value,level,sub?,focal?,color?}}, remove_matrix_cell{componentId,roleId}, update_matrix{none_label}. Matrix roles have 2..6 entries, components 2..14, cells use stable componentId/roleId, levels full|rw|read|none, and at most one focal cell. Matrix data is never stored in nodes or edges. Series is [{id,label,values:number[],color?}].`,
+    `Ops vocabulary: add_node{id,label,sublabel,tag,role,status,icon,align,fontSize,x,y,w,h,zone}, update_node{id,...}, move_node{id,x,y}, resize_node{id,w,h,x,y}, remove_node{id}, convert_node_to_zone{id,zoneId?}, add_edge{id,source,target,label,style,bidirectional,sourceDir,targetDir}, update_edge{id,...}, remove_edge{id}, add_zone{id,label,x,y,w,h,parent,meta,icon,style,align,fontSize,cutout:{corner,w,h},points}, update_zone{id,...}, move_zone{id,dx,dy}, resize_zone{id,w,h,x,y}, remove_zone{id}, update_meta{title,subtitle,detail,legend,type,series}. Matrix ops: add_matrix_role{entity}, update_matrix_role{id,entity}, remove_matrix_role{id}, add_matrix_component{entity}, update_matrix_component{id,entity}, remove_matrix_component{id}, upsert_matrix_cell{cell:{componentId,roleId,value,level,sub?,focal?,color?}}, remove_matrix_cell{componentId,roleId}, update_matrix{none_label}. Matrix roles have 2..6 entries, components 2..14, cells use stable componentId/roleId, levels full|rw|read|none, and at most one focal cell. Matrix data is never stored in nodes or edges. Series is [{id,label,values:number[],color?}].`,
     `Visual types: ${DIAGRAM_TYPES.join(', ')}. Use update_meta.type to select the visual grammar without changing pinned graph positions.`,
     `CRITICAL: never move pinned nodes (pinned:true) unless the user explicitly asks for a full re-layout. Preserve every existing node/zone id unless removing.`,
     `PLACEMENT & PROPORTIONAL SIZING: x/y/w/h MUST be multiples of 4 (4px grid) with >=24px clearance between unrelated nodes and >=32px header room inside zones. Do NOT make every box identical 160x72 — size each box proportionally to its diagram role and container grid (e.g. tall left-column anchor actors spanning multiple target zones h=160..300; full-width spanning nodes filling zone inner width above 2-up/3-up sibling columns; compact uniform stacks h=36..44 for service lists; min node size 64x32). Set optional fontSize (8-24, omit for auto-fit) when hierarchy or dense compact cards benefit from it.`,

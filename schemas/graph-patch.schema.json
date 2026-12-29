@@ -14,6 +14,7 @@
           { "$ref": "#/definitions/move_node" },
           { "$ref": "#/definitions/resize_node" },
           { "$ref": "#/definitions/remove_node" },
+          { "$ref": "#/definitions/convert_node_to_zone" },
           { "$ref": "#/definitions/add_edge" },
           { "$ref": "#/definitions/update_edge" },
           { "$ref": "#/definitions/remove_edge" },
@@ -150,6 +151,14 @@
       "type": "object", "required": ["op", "id"],
       "properties": { "op": { "const": "remove_node" }, "id": { "type": "string" } }
     },
+    "convert_node_to_zone": {
+      "type": "object", "required": ["op", "id"],
+      "properties": {
+        "op": { "const": "convert_node_to_zone" },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
+        "zoneId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" }
+      }
+    },
     "add_edge": {
       "type": "object", "required": ["op", "id", "source", "target"],
       "properties": {
@@ -169,6 +178,8 @@
       "properties": {
         "op": { "const": "update_edge" },
         "id": { "type": "string" },
+        "source": { "type": "string" },
+        "target": { "type": "string" },
         "label": { "type": "string", "maxLength": 28 },
         "style": { "enum": ["default", "accent", "link", "dashed"] },
         "bidirectional": { "type": "boolean" },

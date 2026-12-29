@@ -101,6 +101,7 @@ curl -fsS -X POST "${STUDIO_URL:-http://127.0.0.1:4177}/api/ir/patch" \
 - `move_node`: `{ op, id, x, y }`
 - `resize_node`: `{ op, id, w, h, x?, y? }` (min 64×32, 4px grid)
 - `remove_node`: `{ op, id }`
+- `convert_node_to_zone`: `{ op, id, zoneId? }` (converts a node to a zone, contains enclosed children, and reconnects incident edges)
 - `add_edge`: `{ op, id, source, target, label?, style?, bidirectional?, sourceDir?, targetDir? }` (`source`/`target` can be a node ID **or** a zone ID)
 - `update_edge`: `{ op, id, label?, style?, bidirectional?, sourceDir?, targetDir? }`
 - `remove_edge`: `{ op, id }`

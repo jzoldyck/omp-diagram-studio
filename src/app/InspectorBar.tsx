@@ -16,6 +16,7 @@ interface InspectorBarProps {
   ir: DiagramIR;
   selection: string | null;
   onChange: (ops: GraphOp[]) => void;
+  onConvertNodeToZone: (nodeId: string) => void;
   onAddChildZone: (parentId: string) => void;
   onClearSelection: () => void;
   editingPolygonId?: string | null;
@@ -33,7 +34,7 @@ const EDGE_STYLES: EdgeStyle[] = ['default', 'accent', 'link', 'dashed'];
 const DIRS: Dir[] = ['auto', 'left', 'right', 'top', 'bottom'];
 
 export function InspectorBar({
-  ir, selection, onChange, onAddChildZone, onClearSelection,
+  ir, selection, onChange, onConvertNodeToZone, onAddChildZone, onClearSelection,
   editingPolygonId, selectedVertex, onEnterPolygonEdit, onExitPolygonEdit, onDeleteVertex,
   theme,
 }: InspectorBarProps) {
@@ -123,6 +124,8 @@ export function InspectorBar({
           <button data-testid="fill-zone-btn" style={btnStyle} title="Expand box width to fill its parent zone"
             onClick={() => { const op = computeFillZoneOp(ir, node.id); if (op) onChange([op]); }}>FILL ZONE</button>
         )}
+        <button data-testid="convert-node-to-zone-btn" style={btnStyle} title="Convert this node to a zone and reconnect its edges"
+          onClick={() => onConvertNodeToZone(node.id)}>CONVERT TO ZONE</button>
         <button style={btnStyle} onClick={() => { onChange([{ op: 'remove_node', id: node.id }]); onClearSelection(); }}>DELETE</button>
       </div>
     );

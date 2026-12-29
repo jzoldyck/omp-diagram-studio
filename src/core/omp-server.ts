@@ -23,7 +23,7 @@ export const PATCH_SCHEMA = {
 } as const;
 
 export const ALLOWED_OPS = [
-  'add_node', 'update_node', 'move_node', 'remove_node',
+  'add_node', 'update_node', 'move_node', 'remove_node', 'convert_node_to_zone',
   'add_edge', 'update_edge', 'remove_edge',
   'add_zone', 'remove_zone', 'update_meta',
 ] as const;
