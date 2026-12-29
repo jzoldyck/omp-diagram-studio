@@ -1,0 +1,220 @@
+import type { DiagramIR, GraphOp, NodeIR, ZoneIR } from '../core/ir';
+import {
+  MIN_ZONE_H, MIN_ZONE_W,
+  applyOps, computeNodeTypography, computeZoneTypography, descendantZoneIds,
+  measureNodeFit, snap4,
+} from '../core/ir';
+import { measureCompactSelectionSize } from './selection-layout';
+
+export type TextWidthMeasurer = (text: string, fontSize: number, mono: boolean) => number;
+
+export interface AutoFormatResult {
+  ir: DiagramIR;
+  ops: GraphOp[];
+  changed: boolean;
+}
+
+const GAP = 16;
+const PAD = 16;
+const HEADER = 32;
+const ORIGIN = 80;
+
+interface Box { x: number; y: number; w: number; h: number }
+
+/** Size classes: compact 1x for short text, 1.5x for sublabels, 2x for long/multi-line text. */
+function formattedNodeSize(n: NodeIR, measureText: TextWidthMeasurer): { w: number; h: number } {
+  const fit = measureNodeFit(n);
+  const common = measureCompactSelectionSize([n], measureText);
+  const subLineCount = (n.sublabel ?? '').split('\n').filter(Boolean).length;
+  const longText = n.label.length > 34 || (n.sublabel?.split('\n').some(line => line.length > 48) ?? false);
+  if (!longText && subLineCount <= 1) {
+    let w = Math.max(fit.w, common.w);
+    const h = Math.max(fit.h, common.h);
+    for (let i = 0; i < 64; i++) {
+      const typo = computeNodeTypography({ ...n, w, h });
+      if (typo.labelLines.join('\n') === n.label.trim() && typo.subLines.join('\n') === (n.sublabel ?? '').trim()) break;
+      w += 4;
+    }
+    return { w, h };
+  }
+  const w = Math.min(560, Math.max(subLineCount > 1 ? 224 : 288, fit.w, common.w));
+  const typo = computeNodeTypography({ ...n, w, h: 480 });
+  const h = Math.max(56, snap4(typo.labelLines.length * typo.lineH + subLineCount * typo.subLineH + 32));
+  return { w, h };
+}
+
+function directChildren(ir: DiagramIR, zoneId: string | null): { nodes: NodeIR[]; zones: ZoneIR[] } {
+  return {
+    nodes: ir.nodes.filter(n => (n.zone ?? null) === zoneId),
+    zones: ir.zones.filter(z => (z.parent ?? null) === zoneId),
+  };
+}
+
+function isRichZone(zone: ZoneIR): boolean {
+  return Boolean(zone.icon || zone.meta || zone.parent || zone.cutout || zone.points?.length);
+}
+
+function zoneHeader(zone: ZoneIR): number {
+  return Math.max(HEADER, computeZoneTypography(zone, isRichZone(zone)).headerH);
+}
+
+function placeRow(items: Box[], horizontal: boolean, x: number, y: number): Box[] {
+  let cursor = horizontal ? x : y;
+  // Horizontal rows share y; vertical columns share x. The cross axis is the fixed coordinate.
+  const cross = horizontal ? y : x;
+  return items.map(item => {
+    const placed = horizontal
+      ? { ...item, x: snap4(cursor), y: cross }
+      : { ...item, x: cross, y: snap4(cursor) };
+    cursor += (horizontal ? item.w : item.h) + GAP;
+    return placed;
+  });
+}
+
+// Explicit vertical packer: x is fixed at the column's left edge, y advances by each node's height.
+function packVertical(items: Box[], x: number, y: number): Box[] {
+  let cursor = y;
+  return items.map(item => {
+    const placed = { ...item, x, y: snap4(cursor) };
+    cursor += item.h + GAP;
+    return placed;
+  });
+}
+
+// Vertical packing starts at the zone's top content edge; horizontal packing starts at its left
+// content edge. The cross axis is the other content edge, never the packing cursor axis.
+function packInZone(items: Box[], horizontal: boolean, zone: ZoneIR): Box[] {
+  const x = snap4(zone.x + PAD);
+  const y = snap4(zone.y + zoneHeader(zone));
+  return horizontal ? placeRow(items, true, x, y) : packVertical(items, x, y);
+}
+
+function boundsOf(boxes: Box[]): Box {
+  const minX = Math.min(...boxes.map(b => b.x));
+  const minY = Math.min(...boxes.map(b => b.y));
+  const maxX = Math.max(...boxes.map(b => b.x + b.w));
+  const maxY = Math.max(...boxes.map(b => b.y + b.h));
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+function translateSubtree(ir: DiagramIR, rootId: string, dx: number, dy: number): void {
+  if (!dx && !dy) return;
+  const desc = descendantZoneIds(ir.zones, rootId);
+  ir.zones.forEach(z => {
+    if (!desc.has(z.id)) return;
+    z.x = snap4(z.x + dx);
+    z.y = snap4(z.y + dy);
+    if (z.points) z.points = z.points.map(([px, py]) => [snap4(px + dx), snap4(py + dy)] as [number, number]);
+  });
+  ir.nodes.forEach(n => {
+    if ((n.zone && desc.has(n.zone)) || n.zone === rootId) {
+      n.x = snap4(n.x + dx);
+      n.y = snap4(n.y + dy);
+    }
+  });
+}
+
+/**
+ * Deterministic, model-free whole-diagram formatter. Nodes are sized from their text, siblings are
+ * packed in spatial order along each zone's direction, and zones are fitted bottom-up. Pinned nodes
+ * keep their size and position. Returns update_node/update_zone ops so App's existing mutate/history
+ * path provides undo/redo without changing pinned flags, edges, text, styles, or hierarchy.
+ */
+export function autoFormatDiagram(
+  source: DiagramIR,
+  measureText: TextWidthMeasurer = () => 0,
+): AutoFormatResult {
+  const ir: DiagramIR = structuredClone(source);
+  for (const n of ir.nodes) {
+    if (!n.pinned) Object.assign(n, formattedNodeSize(n, measureText));
+  }
+
+  const zoneById = new Map(ir.zones.map(z => [z.id, z]));
+  const originalZones = new Map(source.zones.map(z => [z.id, z]));
+  const originalById = new Map(source.nodes.map(n => [n.id, n]));
+  const depth = (z: ZoneIR) => descendantZoneIds(ir.zones, z.id).size;
+  const orderedZones = [...ir.zones].sort((a, b) => depth(b) - depth(a));
+
+  // Lay out roots at their final positions first, then pack children bottom-up inside each root.
+  const topNodes = directChildren(ir, null).nodes.filter(n => !n.pinned)
+    .sort((a, b) => a.x - b.x || a.y - b.y);
+  const placedTop = placeRow(topNodes.map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h })), true, ORIGIN, ORIGIN);
+  topNodes.forEach((n, i) => Object.assign(n, { x: placedTop[i].x, y: placedTop[i].y }));
+  const bandY = topNodes.length ? snap4(Math.max(...placedTop.map(b => b.y + b.h)) + GAP * 2) : ORIGIN;
+  const roots = ir.zones.filter(z => !z.parent || !zoneById.has(z.parent))
+    .sort((a, b) => a.x - b.x || a.y - b.y);
+  let rootX = ORIGIN;
+  for (const zone of roots) {
+    translateSubtree(ir, zone.id, rootX - zone.x, bandY - zone.y);
+    rootX = snap4(rootX + zone.w + GAP * 2);
+  }
+
+  // Bottom-up: lay out each zone's direct children in its declared direction, then fit the zone
+  // around them. Child zone positions are absolute and move with their own descendants.
+  for (const zone of [...orderedZones].reverse()) {
+    const horizontal = zone.layoutDirection !== 'vertical';
+    const childZones = directChildren(ir, zone.id).zones
+      .sort((a, b) => {
+        const aa = originalZones.get(a.id)!;
+        const bb = originalZones.get(b.id)!;
+        return horizontal ? aa.x - bb.x || aa.y - bb.y : aa.y - bb.y || aa.x - bb.x;
+      });
+    const directNodes = directChildren(ir, zone.id).nodes
+      .filter(n => !n.pinned)
+      .sort((a, b) => {
+        const aa = originalById.get(a.id)!;
+        const bb = originalById.get(b.id)!;
+        return horizontal ? aa.x - bb.x || aa.y - bb.y : aa.y - bb.y || aa.x - bb.x;
+      });
+    const items: { kind: 'zone' | 'node'; id: string; box: Box }[] = [
+      ...childZones.map(z => ({ kind: 'zone' as const, id: z.id, box: { x: z.x, y: z.y, w: z.w, h: z.h } })),
+      ...directNodes.map(n => {
+        const original = originalById.get(n.id)!;
+        return { kind: 'node' as const, id: n.id, box: { x: original.x, y: original.y, w: n.w, h: n.h } };
+      }),
+    ];
+    const placed = packInZone(items.map(i => i.box), horizontal, zone);
+    const childBoxes: Box[] = [];
+    items.forEach((item, i) => {
+      const target = placed[i];
+      if (item.kind === 'zone') {
+        const child = zoneById.get(item.id)!;
+        translateSubtree(ir, child.id, target.x - child.x, target.y - child.y);
+        childBoxes.push({ x: target.x, y: target.y, w: child.w, h: child.h });
+      } else {
+        const n = ir.nodes.find(node => node.id === item.id)!;
+        Object.assign(n, { x: target.x, y: target.y });
+        childBoxes.push({ x: target.x, y: target.y, w: n.w, h: n.h });
+      }
+    });
+    for (const n of directChildren(ir, zone.id).nodes.filter(n => n.pinned)) {
+      childBoxes.push({ x: n.x, y: n.y, w: n.w, h: n.h });
+    }
+    if (childBoxes.length) {
+      const b = boundsOf(childBoxes);
+      const x = snap4(b.x - PAD);
+      const y = snap4(b.y - zoneHeader(zone));
+      Object.assign(zone, {
+        x, y,
+        w: Math.max(MIN_ZONE_W, snap4(b.x + b.w + PAD - x)),
+        h: Math.max(MIN_ZONE_H, snap4(b.y + b.h + PAD - y)),
+      });
+    }
+  }
+
+  const ops: GraphOp[] = [];
+  for (const n of ir.nodes) {
+    const before = source.nodes.find(item => item.id === n.id)!;
+    if (before.x !== n.x || before.y !== n.y || before.w !== n.w || before.h !== n.h) {
+      ops.push({ op: 'update_node', id: n.id, x: n.x, y: n.y, w: n.w, h: n.h });
+    }
+  }
+  for (const z of ir.zones) {
+    const before = source.zones.find(item => item.id === z.id)!;
+    if (before.x !== z.x || before.y !== z.y || before.w !== z.w || before.h !== z.h) {
+      ops.push({ op: 'update_zone', id: z.id, x: z.x, y: z.y, w: z.w, h: z.h });
+    }
+  }
+  const { ir: applied, applied: appliedOps } = applyOps(source, ops);
+  return { ir: applied, ops: appliedOps, changed: JSON.stringify(applied) !== JSON.stringify(source) };
+}

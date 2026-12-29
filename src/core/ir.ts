@@ -1474,7 +1474,8 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         if (n) inv.push({
           op: 'update_node', id: op.id, label: n.label, sublabel: n.sublabel ?? '',
           tag: n.tag ?? '', role: n.role, status: n.status ?? 'default',
-          icon: n.icon ?? '', align: n.align, fontSize: n.fontSize ?? null, w: n.w, h: n.h, zone: n.zone,
+          icon: n.icon ?? '', align: n.align, fontSize: n.fontSize ?? null,
+          x: n.x, y: n.y, w: n.w, h: n.h, pinned: n.pinned, zone: n.zone,
         });
         break;
       }

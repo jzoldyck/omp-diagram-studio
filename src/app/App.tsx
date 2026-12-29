@@ -19,6 +19,7 @@ import { MatrixEditor } from './MatrixEditor';
 import { normalizeDiagramIR } from '../core/ir';
 import { typeStarter } from './type-starters';
 import { alignSelection, autoFitSelection, type SelectionEntity } from './selection-layout';
+import { autoFormatDiagram } from './auto-format';
 
 const LS_KEY = 'omp-diagram-studio:ir';
 const SAVE_DEBOUNCE_MS = 400;
@@ -659,6 +660,12 @@ export function App() {
     if (ops.length) { mutate(ops); setToast('equalized selected nodes and fitted their parent zone'); }
   }, [mutate, selection]);
 
+  const doAutoFormat = useCallback(() => {
+    const result = autoFormatDiagram(irRef.current);
+    if (result.changed) { mutate(result.ops); setToast(`auto format: ${result.ops.length} geometry updates`); }
+    else setToast('already auto formatted');
+  }, [mutate]);
+
   const detail = ir.meta.detail ?? 'balanced';
   const lim = budgetLimits(detail);
   const editableCanvas = ['architecture', 'flowchart', 'nested'].includes(ir.type);
@@ -754,6 +761,7 @@ export function App() {
     { label: 'Open HTML ADR…', key: '', run: openHtmlFile },
     ...(linkedHtml ? [{ label: 'Save back to HTML ADR', key: '⌘S', run: () => void saveBackHtml() }] : []),
     { label: 'Tidy layout', key: 'T', run: doTidy },
+    { label: 'Auto format diagram', key: '', run: doAutoFormat },
     { label: 'Fit to view', key: 'F', run: doFit },
     { label: 'Ask omp…', key: '', run: () => openOmp() },
     { label: 'Redraw with diagram-design (omp)', key: 'R', run: () => openOmp(REDRAW_PROMPT) },
@@ -769,7 +777,7 @@ export function App() {
     { label: 'Save JSON', key: '', run: () => doExport('json') },
     { label: 'Undo', key: '⌘Z', run: undo },
     { label: 'Redo', key: '⇧⌘Z', run: redo },
-  ], [newDiagram, addZone, selection, ir.zones, ir.type, ir.matrix, toggleDetail, changeType, openHtmlFile, linkedHtml, saveBackHtml, doTidy, doFit, doExport, undo, redo, doImport, triggerRename, openJson, openOmp, REDRAW_PROMPT]);
+  ], [newDiagram, addZone, selection, ir.zones, ir.type, ir.matrix, toggleDetail, changeType, openHtmlFile, linkedHtml, saveBackHtml, doTidy, doAutoFormat, doFit, doExport, undo, redo, doImport, triggerRename, openJson, openOmp, REDRAW_PROMPT]);
 
   const filteredCommands = paletteCommands.filter(c => c.label.toLowerCase().includes(paletteQuery.toLowerCase()));
 
@@ -833,6 +841,7 @@ export function App() {
         <span style={{ flex: 1 }} />
         {editableCanvas && toolbarBtn('+ ZONE', () => addZone(selection.length === 1 && ir.zones.some(z => z.id === selection[0]) ? selection[0] : undefined), 'add-zone-btn')}
         {editableCanvas && toolbarBtn('TIDY', doTidy, 'tidy-btn')}
+        {editableCanvas && toolbarBtn('AUTO FORMAT', doAutoFormat, 'auto-format-btn')}
         {toolbarBtn('FIT', doFit, 'fit-btn')}
         {toolbarBtn('UNDO', undo, 'undo-btn')}
         {toolbarBtn('REDO', redo, 'redo-btn')}
