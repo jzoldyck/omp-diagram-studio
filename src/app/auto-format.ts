@@ -218,3 +218,117 @@ export function autoFormatDiagram(
   const { ir: applied, applied: appliedOps } = applyOps(source, ops);
   return { ir: applied, ops: appliedOps, changed: JSON.stringify(applied) !== JSON.stringify(source) };
 }
+
+/**
+ * Format only the selected elements. Selected nodes are re-sized and packed along their parent
+ * zone's direction; selected zones are moved as a group. Unselected and pinned elements keep their
+ * position and size. Parent zones of selected nodes are refit to contain them. Returns ops for the
+ * existing mutate/history path so undo/redo works.
+ */
+export function formatSelection(
+  source: DiagramIR,
+  selectedIds: string[],
+  measureText: TextWidthMeasurer = () => 0,
+): AutoFormatResult {
+  if (!selectedIds.length) return { ir: source, ops: [], changed: false };
+  const selected = new Set(selectedIds);
+  const ir: DiagramIR = structuredClone(source);
+  const originalById = new Map(source.nodes.map(n => [n.id, n]));
+  const originalZones = new Map(source.zones.map(z => [z.id, z]));
+
+  // Re-size selected, unpinned nodes from their text.
+  for (const n of ir.nodes) {
+    if (selected.has(n.id) && !n.pinned) {
+      Object.assign(n, formattedNodeSize(n, measureText));
+    }
+  }
+
+  // Group selected nodes by parent zone and pack each group along the zone's direction.
+  const selectedNodesByZone = new Map<string | null, NodeIR[]>();
+  for (const n of ir.nodes) {
+    if (!selected.has(n.id) || n.pinned) continue;
+    const key = n.zone ?? null;
+    if (!selectedNodesByZone.has(key)) selectedNodesByZone.set(key, []);
+    selectedNodesByZone.get(key)!.push(n);
+  }
+
+  const zoneById = new Map(ir.zones.map(z => [z.id, z]));
+  for (const [zoneId, nodes] of selectedNodesByZone) {
+    const zone = zoneId ? zoneById.get(zoneId) : null;
+    const horizontal = zone ? zone.layoutDirection !== 'vertical' : true;
+    nodes.sort((a, b) => {
+      const aa = originalById.get(a.id)!;
+      const bb = originalById.get(b.id)!;
+      return horizontal ? aa.x - bb.x || aa.y - bb.y : aa.y - bb.y || aa.x - bb.x;
+    });
+    const boxes = nodes.map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
+    let placed: Box[];
+    if (zone) {
+      placed = packInZone(boxes, horizontal, zone);
+    } else {
+      // Top-level selected nodes: pack horizontally starting at the leftmost selected node.
+      const startX = Math.min(...boxes.map(b => b.x));
+      const startY = Math.min(...boxes.map(b => b.y));
+      placed = placeRow(boxes, true, startX, startY);
+    }
+    nodes.forEach((n, i) => Object.assign(n, { x: placed[i].x, y: placed[i].y }));
+  }
+
+  // Move selected zones as a group, preserving their relative positions.
+  const selectedZones = ir.zones.filter(z => selected.has(z.id));
+  if (selectedZones.length) {
+    selectedZones.sort((a, b) => {
+      const aa = originalZones.get(a.id)!;
+      const bb = originalZones.get(b.id)!;
+      return aa.x - bb.x || aa.y - bb.y;
+    });
+    const first = selectedZones[0];
+    const firstOrig = originalZones.get(first.id)!;
+    const dx = ORIGIN - firstOrig.x;
+    const dy = ORIGIN - firstOrig.y;
+    for (const z of selectedZones) {
+      translateSubtree(ir, z.id, dx, dy);
+    }
+  }
+
+  // Refit parent zones of moved nodes so they contain all (selected + unselected + pinned) children.
+  const affectedZoneIds = new Set<string>();
+  for (const n of ir.nodes) {
+    if (selected.has(n.id) && n.zone) affectedZoneIds.add(n.zone);
+  }
+  for (const zid of affectedZoneIds) {
+    const zone = zoneById.get(zid);
+    if (!zone) continue;
+    const children = ir.nodes.filter(n => n.zone === zid);
+    const childZones = ir.zones.filter(z => z.parent === zid);
+    if (!children.length && !childZones.length) continue;
+    const boxes: Box[] = [
+      ...children.map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h })),
+      ...childZones.map(z => ({ x: z.x, y: z.y, w: z.w, h: z.h })),
+    ];
+    const b = boundsOf(boxes);
+    const x = snap4(b.x - PAD);
+    const y = snap4(b.y - zoneHeader(zone));
+    Object.assign(zone, {
+      x, y,
+      w: Math.max(MIN_ZONE_W, snap4(b.x + b.w + PAD - x)),
+      h: Math.max(MIN_ZONE_H, snap4(b.y + b.h + PAD - y)),
+    });
+  }
+
+  const ops: GraphOp[] = [];
+  for (const n of ir.nodes) {
+    const before = source.nodes.find(item => item.id === n.id)!;
+    if (before.x !== n.x || before.y !== n.y || before.w !== n.w || before.h !== n.h) {
+      ops.push({ op: 'update_node', id: n.id, x: n.x, y: n.y, w: n.w, h: n.h });
+    }
+  }
+  for (const z of ir.zones) {
+    const before = source.zones.find(item => item.id === z.id)!;
+    if (before.x !== z.x || before.y !== z.y || before.w !== z.w || before.h !== z.h) {
+      ops.push({ op: 'update_zone', id: z.id, x: z.x, y: z.y, w: z.w, h: z.h });
+    }
+  }
+  const { ir: applied, applied: appliedOps } = applyOps(source, ops);
+  return { ir: applied, ops: appliedOps, changed: JSON.stringify(applied) !== JSON.stringify(source) };
+}

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { applyOps, computeNodeTypography, invertOps, type DiagramIR, type NodeIR } from '../src/core/ir';
-import { autoFormatDiagram } from '../src/app/auto-format';
+import { autoFormatDiagram, formatSelection } from '../src/app/auto-format';
 import { STARTERS } from '../src/app/starters';
 
 const node = (id: string, label: string, x: number, y: number, extra: Partial<NodeIR> = {}): NodeIR => ({
@@ -100,5 +100,93 @@ describe('deterministic auto format', () => {
       first.ir.zones.map(z => [z.id, z.x, z.y, z.w, z.h]),
     );
     expect(redone.ir.edges).toEqual(first.ir.edges);
+  });
+});
+
+describe('format selection', () => {
+  it('formats only selected nodes; unselected nodes keep their position and size', () => {
+    const source = horizontalFixture();
+    const result = formatSelection(source, ['a', 'b']);
+    const a = result.ir.nodes.find(n => n.id === 'a')!;
+    const b = result.ir.nodes.find(n => n.id === 'b')!;
+    const c = result.ir.nodes.find(n => n.id === 'c')!;
+    const origC = source.nodes.find(n => n.id === 'c')!;
+    // c is unselected: position and size unchanged.
+    expect(c.x).toBe(origC.x);
+    expect(c.y).toBe(origC.y);
+    expect(c.w).toBe(origC.w);
+    expect(c.h).toBe(origC.h);
+    // a and b are packed horizontally with 16px gap.
+    expect(b.x).toBe(a.x + a.w + 16);
+    expect(a.y).toBe(b.y);
+  });
+
+  it('preserves pinned nodes even when selected', () => {
+    const source = horizontalFixture();
+    const a = source.nodes.find(n => n.id === 'a')!;
+    a.pinned = true;
+    a.x = 123; a.y = 456;
+    const result = formatSelection(source, ['a', 'b']);
+    const afterA = result.ir.nodes.find(n => n.id === 'a')!;
+    expect(afterA.x).toBe(123);
+    expect(afterA.y).toBe(456);
+    expect(afterA.pinned).toBe(true);
+  });
+
+  it('refits parent zone to contain selected nodes after formatting', () => {
+    const source = horizontalFixture();
+    const result = formatSelection(source, ['a', 'b', 'c']);
+    const zone = result.ir.zones.find(z => z.id === 'group')!;
+    for (const n of result.ir.nodes.filter(n => n.zone === 'group')) {
+      expect(n.x).toBeGreaterThanOrEqual(zone.x);
+      expect(n.y).toBeGreaterThanOrEqual(zone.y);
+      expect(n.x + n.w).toBeLessThanOrEqual(zone.x + zone.w);
+      expect(n.y + n.h).toBeLessThanOrEqual(zone.y + zone.h);
+    }
+  });
+
+  it('handles vertical zones: selected nodes stack vertically', () => {
+    const source = verticalFixture();
+    const result = formatSelection(source, ['a', 'b', 'c']);
+    const a = result.ir.nodes.find(n => n.id === 'a')!;
+    const c = result.ir.nodes.find(n => n.id === 'c')!;
+    const b = result.ir.nodes.find(n => n.id === 'b')!;
+    // Spatial order by original y: a=100, c=120, b=260.
+    expect(c.y).toBe(a.y + a.h + 16);
+    expect(b.y).toBe(c.y + c.h + 16);
+    expect(a.x).toBe(c.x);
+    expect(c.x).toBe(b.x);
+  });
+
+  it('returns no-op for empty selection', () => {
+    const source = horizontalFixture();
+    const result = formatSelection(source, []);
+    expect(result.changed).toBe(false);
+    expect(result.ops).toEqual([]);
+  });
+
+  it('is undoable/redoable through graph ops', () => {
+    const source = horizontalFixture();
+    const first = formatSelection(source, ['a', 'b', 'c']);
+    expect(first.changed).toBe(true);
+    const undone = applyOps(first.ir, invertOps(source, first.ops));
+    expect(undone.ir.nodes.map(n => [n.id, n.x, n.y, n.w, n.h, n.pinned])).toEqual(
+      source.nodes.map(n => [n.id, n.x, n.y, n.w, n.h, n.pinned]),
+    );
+    const redone = applyOps(undone.ir, first.ops);
+    expect(redone.ir.nodes.map(n => [n.id, n.x, n.y, n.w, n.h])).toEqual(
+      first.ir.nodes.map(n => [n.id, n.x, n.y, n.w, n.h]),
+    );
+  });
+
+  it('preserves all text, edges, and zone hierarchy', () => {
+    const source = STARTERS.find(s => s.name === 'Nested platform')!.ir;
+    const selectedIds = source.nodes.slice(0, 3).map(n => n.id);
+    const result = formatSelection(source, selectedIds);
+    expect(result.ir.edges).toEqual(source.edges);
+    expect(result.ir.zones.map(z => [z.id, z.parent])).toEqual(source.zones.map(z => [z.id, z.parent]));
+    expect(result.ir.nodes.map(n => [n.id, n.label, n.sublabel])).toEqual(
+      source.nodes.map(n => [n.id, n.label, n.sublabel]),
+    );
   });
 });

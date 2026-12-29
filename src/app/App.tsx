@@ -19,7 +19,7 @@ import { MatrixEditor } from './MatrixEditor';
 import { normalizeDiagramIR } from '../core/ir';
 import { typeStarter } from './type-starters';
 import { alignSelection, autoFitSelection, type SelectionEntity } from './selection-layout';
-import { autoFormatDiagram } from './auto-format';
+import { autoFormatDiagram, formatSelection } from './auto-format';
 
 const LS_KEY = 'omp-diagram-studio:ir';
 const SAVE_DEBOUNCE_MS = 400;
@@ -666,6 +666,13 @@ export function App() {
     else setToast('already auto formatted');
   }, [mutate]);
 
+  const doFormatSelection = useCallback(() => {
+    if (!selection.length) { setToast('select elements to format'); return; }
+    const result = formatSelection(irRef.current, selection);
+    if (result.changed) { mutate(result.ops); setToast(`format selection: ${result.ops.length} geometry updates`); }
+    else setToast('selection already formatted');
+  }, [mutate, selection]);
+
   const detail = ir.meta.detail ?? 'balanced';
   const lim = budgetLimits(detail);
   const editableCanvas = ['architecture', 'flowchart', 'nested'].includes(ir.type);
@@ -842,6 +849,7 @@ export function App() {
         {editableCanvas && toolbarBtn('+ ZONE', () => addZone(selection.length === 1 && ir.zones.some(z => z.id === selection[0]) ? selection[0] : undefined), 'add-zone-btn')}
         {editableCanvas && toolbarBtn('TIDY', doTidy, 'tidy-btn')}
         {editableCanvas && toolbarBtn('AUTO FORMAT', doAutoFormat, 'auto-format-btn')}
+        {editableCanvas && selection.length > 0 && toolbarBtn('FORMAT SELECTION', doFormatSelection, 'format-selection-btn')}
         {toolbarBtn('FIT', doFit, 'fit-btn')}
         {toolbarBtn('UNDO', undo, 'undo-btn')}
         {toolbarBtn('REDO', redo, 'redo-btn')}
