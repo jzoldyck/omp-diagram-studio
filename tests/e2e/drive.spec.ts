@@ -37,6 +37,9 @@ async function driveThrough() {
   // 2. load starter → signature moment: routing visible
   await page.getByTestId('starter-auth-architecture').click();
   await page.waitForTimeout(300);
+  await page.getByTestId('node-client').click();
+  await page.getByTestId('inspector-bar').waitFor();
+  assert((await page.getByTestId('inspector-bar').textContent())?.includes('NODE'), 'inspector visible for editable architecture node');
   await page.screenshot({ path: SHOT('02-starter-loaded') });
   assert((await page.getByTestId('inspector-pill').textContent())?.includes('geometry: clean'), 'geometry clean');
 

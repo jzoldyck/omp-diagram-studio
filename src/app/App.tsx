@@ -580,6 +580,7 @@ export function App() {
 
   const detail = ir.meta.detail ?? 'balanced';
   const lim = budgetLimits(detail);
+  const editableCanvas = ['architecture', 'flowchart', 'nested'].includes(ir.type);
 
   // REDRAW · DESIGN preset: one-tap omp instruction encoding the diagram-design editorial
   // output spec (zoning, roles/statuses, audience naming, degrade ladder, fidelity ledger).
@@ -745,8 +746,8 @@ export function App() {
           </span>
         )}
         <span style={{ flex: 1 }} />
-        {!isChartType(ir.type) && !isGraphBackedType(ir.type) && toolbarBtn('+ ZONE', () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined), 'add-zone-btn')}
-        {!isChartType(ir.type) && !isGraphBackedType(ir.type) && toolbarBtn('TIDY', doTidy, 'tidy-btn')}
+        {editableCanvas && toolbarBtn('+ ZONE', () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined), 'add-zone-btn')}
+        {editableCanvas && toolbarBtn('TIDY', doTidy, 'tidy-btn')}
         {toolbarBtn('FIT', doFit, 'fit-btn')}
         {toolbarBtn('UNDO', undo, 'undo-btn')}
         {toolbarBtn('REDO', redo, 'redo-btn')}
@@ -863,7 +864,7 @@ export function App() {
           </div>
         )}
         {ir.type === 'dp-security-matrix' && <MatrixEditor ir={ir} onChange={mutate} onError={setToast} theme={theme} />}
-        {!isChartType(ir.type) && !isGraphBackedType(ir.type) && <InspectorBar
+        {editableCanvas && <InspectorBar
         ir={ir}
         selection={selection}
         onChange={mutate}
@@ -881,7 +882,7 @@ export function App() {
 
       {/* canvas + drawer */}
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-        {isChartType(ir.type) ? <ChartPreview ir={ir} /> : isGraphBackedType(ir.type) && !['architecture', 'flowchart', 'nested'].includes(ir.type) ? <TypePreview ir={ir} /> : (
+        {isChartType(ir.type) ? <ChartPreview ir={ir} /> : !editableCanvas && isGraphBackedType(ir.type) ? <TypePreview ir={ir} /> : (
           <Canvas ir={ir} slug={linkedHtml?.diagramId ?? 'canvas'} onChange={mutate} selection={selection} onSelect={setSelection} theme={theme}
             renameTrigger={renameTrigger} onRenameDone={() => setRenameTrigger(null)} highlight={highlight} />
         )}
@@ -899,7 +900,7 @@ export function App() {
         )}
 
         {/* inspector pill */}
-        {!isChartType(ir.type) && !isGraphBackedType(ir.type) && <div data-testid="inspector-pill" style={{
+        {editableCanvas && <div data-testid="inspector-pill" style={{
           position: 'absolute', right: 16, bottom: 14, fontFamily: mono, fontSize: 10,
           color: geoOK ? muted : accent, background: paper, border: `1px solid ${geoOK ? rule : accent}`,
           borderRadius: 4, padding: '4px 8px', pointerEvents: 'none',
