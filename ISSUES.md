@@ -1,10 +1,11 @@
 # ISSUES.md — bugs found & fixed across break-it rounds
 
 ## Follow-up 2026-12-29
+- **[FIXED] `dp-security-matrix` was a fixed starter grid** — added optional top-level matrix IR, a parametric starter, per-cell/role/component editor, matrix-aware shared ops and patch validation, used-only legend, no connectors, and JSON/HTML/SVG round-trip coverage. Browser editing, undo/redo, persistence, validation, and export are verified separately.
 - **[FIXED] Structural previews could overlap connectors and drop edge labels** — routed structural graphs through the existing `routeAll` geometry, preserved schema/ER/UML zones and column-level FK anchors, and added medallion promotion arcs with wrapped starter labels. Added regression coverage for geometry, z-order, vertical schema layouts, and visible labels.
-- **[OPEN] `dp-security-matrix` is a fixed starter grid, not a general cell-data editor** — the current IR has no per-cell permission contract. The preview demonstrates the layout but does not implement the reference's parametric `cells`, level, focal, color, or legend inputs. Full support requires an IR/editor decision rather than overloading edges with connectors.
+- **[FIXED] `dp-security-matrix` is a fixed starter grid, not a general cell-data editor** — resolved by D21's optional matrix IR and matrix-aware editor/ops; permissions are not stored in nodes or edges.
 - **[FIXED] Remaining non-chart types used a generic graph canvas** — added dedicated structural SVG rendering for 27 types and explicit starters for graph-backed types on empty diagrams. `architecture`, `flowchart`, and `nested` retain the editable graph canvas.
-- **[VERIFIED] All 41 types have explicit coverage** — focused unit tests and Chromium verification passed. Structural previews are read-only; advanced parametric features are not fully implemented.
+- **[VERIFIED] All 41 types have explicit coverage** — focused unit tests and Chromium verification passed. Other structural previews are read-only; advanced parametric features are not fully implemented.
 
 ## Autonomous review 2026-12-29
 - **[FIXED] Type selector was not wired** — added all 41 type names to IR, toolbar, palette, schemas, omp metadata validation, undo/redo.

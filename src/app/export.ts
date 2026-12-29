@@ -45,6 +45,10 @@ export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: st
   if (isGraphBackedType(ir.type) && !['architecture', 'flowchart', 'nested'].includes(ir.type)) {
     const typed = renderTypeSvg(ir);
     const slug = (opts?.slug ?? (ir.meta.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'diagram')).slice(0, 32);
+    if (ir.type === 'dp-security-matrix') {
+      const match = /width="(\d+)" height="(\d+)"/.exec(typed);
+      return { svg: typed, width: Number(match?.[1] ?? 1280), height: Number(match?.[2] ?? 560), slug };
+    }
     return { svg: typed, width: 1280, height: 560, slug };
   }
   const dark = ir.meta.theme === 'dark';

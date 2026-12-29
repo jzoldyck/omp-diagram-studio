@@ -1,6 +1,6 @@
 /** OMP bridge (Prototype B core): schema-validated graph patches from omp, with fixture/replay mode. */
 
-import type { DiagramIR, GraphOp, NodeRole, NodeStatus, ZoneStyle, ZoneCutout, ZoneCutoutCorner, EdgeStyle, Dir, DetailLevel } from './ir';
+import type { DiagramIR, GraphOp, NodeRole, NodeStatus, ZoneStyle, ZoneCutout, ZoneCutoutCorner, EdgeStyle, Dir, DetailLevel, MatrixCell, MatrixEntity, MatrixLevel } from './ir';
 import { budgetLimits, DIAGRAM_TYPES, type ChartSeries, type DiagramType } from './ir';
 
 export interface OmpRequest {
@@ -55,6 +55,30 @@ const STYLES: readonly string[] = ['default', 'accent', 'link', 'dashed'];
 const DIRS: readonly string[] = ['auto', 'left', 'right', 'top', 'bottom'];
 const DETAILS: readonly string[] = ['balanced', 'faithful', 'simplified'];
 const ID_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+const MATRIX_LEVELS: MatrixLevel[] = ['full', 'rw', 'read', 'none'];
+function parseMatrixEntity(value: unknown): MatrixEntity {
+  if (!value || typeof value !== 'object') throw new Error('matrix entity must be an object');
+  const entity = value as Record<string, unknown>;
+  if (typeof entity.id !== 'string' || !ID_RE.test(entity.id) || typeof entity.name !== 'string' || !entity.name.trim() || entity.name.length > 80) throw new Error('matrix entity needs valid id/name');
+  const result: MatrixEntity = { id: entity.id, name: entity.name.slice(0, 80) };
+  for (const key of ['code', 'hint', 'color'] as const) {
+    const text = entity[key];
+    if (text !== undefined) {
+      if (typeof text !== 'string' || text.length > 120 || (key === 'color' && !/^#[0-9a-fA-F]{6}$/.test(text))) throw new Error(`matrix entity ${key} is invalid`);
+      result[key] = text;
+    }
+  }
+  return result;
+}
+function parseMatrixCell(value: unknown): MatrixCell {
+  if (!value || typeof value !== 'object') throw new Error('matrix cell must be an object');
+  const cell = value as Record<string, unknown>;
+  if (typeof cell.componentId !== 'string' || typeof cell.roleId !== 'string' || typeof cell.value !== 'string' || cell.value.length > 80 || !MATRIX_LEVELS.includes(cell.level as MatrixLevel)) throw new Error('matrix cell needs componentId/roleId/value/level');
+  if (cell.focal !== undefined && typeof cell.focal !== 'boolean') throw new Error('matrix cell focal must be boolean');
+  if (cell.sub !== undefined && (typeof cell.sub !== 'string' || cell.sub.length > 120)) throw new Error('matrix cell sub is invalid');
+  if (cell.color !== undefined && (typeof cell.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(cell.color))) throw new Error('matrix cell color must use #RRGGBB');
+  return { componentId: cell.componentId, roleId: cell.roleId, value: cell.value, level: cell.level as MatrixLevel, focal: cell.focal as boolean | undefined, sub: cell.sub as string | undefined, color: cell.color as string | undefined };
+}
 
 export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; errors: string[] } {
   const errors: string[] = [];
@@ -291,6 +315,47 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
           });
           break;
         }
+        case 'add_matrix_role':
+        case 'add_matrix_component': {
+          const entity = parseMatrixEntity(op.entity);
+          ops.push({ op: kind, entity });
+          break;
+        }
+        case 'update_matrix_role':
+        case 'update_matrix_component': {
+          const id = str('id', 40);
+          if (!id) throw new Error(`${kind} needs id`);
+          if (!op.entity || typeof op.entity !== 'object') throw new Error(`${kind} needs entity`);
+          const entity = op.entity as Record<string, unknown>;
+          const patch: Partial<MatrixEntity> = {};
+          for (const key of ['name', 'code', 'hint', 'color'] as const) {
+            if (entity[key] !== undefined) {
+              if (typeof entity[key] !== 'string' || entity[key].length > 120 || (key === 'color' && !/^#[0-9a-fA-F]{6}$/.test(entity[key] as string))) throw new Error(`matrix entity ${key} is invalid`);
+              patch[key] = entity[key] as string;
+            }
+          }
+          ops.push({ op: kind, id, entity: patch });
+          break;
+        }
+        case 'remove_matrix_role':
+        case 'remove_matrix_component': {
+          const id = str('id', 40);
+          if (!id) throw new Error(`${kind} needs id`);
+          ops.push({ op: kind, id });
+          break;
+        }
+        case 'upsert_matrix_cell': ops.push({ op: kind, cell: parseMatrixCell(op.cell) }); break;
+        case 'remove_matrix_cell': {
+          const componentId = str('componentId', 40), roleId = str('roleId', 40);
+          if (!componentId || !roleId) throw new Error('remove_matrix_cell needs componentId/roleId');
+          ops.push({ op: kind, componentId, roleId });
+          break;
+        }
+        case 'update_matrix': {
+          if (op.none_label !== undefined && op.none_label !== null && (typeof op.none_label !== 'string' || op.none_label.length > 80)) throw new Error('matrix none_label is invalid');
+          ops.push({ op: kind, none_label: op.none_label as string | null | undefined });
+          break;
+        }
         default:
           errors.push(`unknown op kind ${String(kind)}`);
       }
@@ -431,11 +496,12 @@ export function buildPrompt(req: OmpRequest): string {
       style: e.style, bidirectional: e.bidirectional, sourceDir: e.sourceDir, targetDir: e.targetDir,
     })),
     zones: req.ir.zones,
+    matrix: req.ir.matrix,
   });
   const fileRefs = req.files?.length ? `\nReferenced files: ${req.files.map(f => `@${f}`).join(' ')}` : '';
   return [
     'You are editing a diagram-design compatible editorial diagram. Respond ONLY with JSON: {"ops": [...], "notes": "..."}.',
-    `Ops vocabulary: add_node{id,label,sublabel,tag,role,status,icon,align,fontSize,x,y,w,h,zone}, update_node{id,...}, move_node{id,x,y}, resize_node{id,w,h,x,y}, remove_node{id}, add_edge{id,source,target,label,style,bidirectional,sourceDir,targetDir}, update_edge{id,...}, remove_edge{id}, add_zone{id,label,x,y,w,h,parent,meta,icon,style,align,fontSize,cutout:{corner,w,h},points}, update_zone{id,...}, move_zone{id,dx,dy}, resize_zone{id,w,h,x,y}, remove_zone{id}, update_meta{title,subtitle,detail,legend,type,series}. Series is [{id,label,values:number[],color?}].`,
+    `Ops vocabulary: add_node{id,label,sublabel,tag,role,status,icon,align,fontSize,x,y,w,h,zone}, update_node{id,...}, move_node{id,x,y}, resize_node{id,w,h,x,y}, remove_node{id}, add_edge{id,source,target,label,style,bidirectional,sourceDir,targetDir}, update_edge{id,...}, remove_edge{id}, add_zone{id,label,x,y,w,h,parent,meta,icon,style,align,fontSize,cutout:{corner,w,h},points}, update_zone{id,...}, move_zone{id,dx,dy}, resize_zone{id,w,h,x,y}, remove_zone{id}, update_meta{title,subtitle,detail,legend,type,series}. Matrix ops: add_matrix_role{entity}, update_matrix_role{id,entity}, remove_matrix_role{id}, add_matrix_component{entity}, update_matrix_component{id,entity}, remove_matrix_component{id}, upsert_matrix_cell{cell:{componentId,roleId,value,level,sub?,focal?,color?}}, remove_matrix_cell{componentId,roleId}, update_matrix{none_label}. Matrix roles have 2..6 entries, components 2..14, cells use stable componentId/roleId, levels full|rw|read|none, and at most one focal cell. Matrix data is never stored in nodes or edges. Series is [{id,label,values:number[],color?}].`,
     `Visual types: ${DIAGRAM_TYPES.join(', ')}. Use update_meta.type to select the visual grammar without changing pinned graph positions.`,
     `CRITICAL: never move pinned nodes (pinned:true) unless the user explicitly asks for a full re-layout. Preserve every existing node/zone id unless removing.`,
     `PLACEMENT & PROPORTIONAL SIZING: x/y/w/h MUST be multiples of 4 (4px grid) with >=24px clearance between unrelated nodes and >=32px header room inside zones. Do NOT make every box identical 160x72 — size each box proportionally to its diagram role and container grid (e.g. tall left-column anchor actors spanning multiple target zones h=160..300; full-width spanning nodes filling zone inner width above 2-up/3-up sibling columns; compact uniform stacks h=36..44 for service lists; min node size 64x32). Set optional fontSize (8-24, omit for auto-fit) when hierarchy or dense compact cards benefit from it.`,

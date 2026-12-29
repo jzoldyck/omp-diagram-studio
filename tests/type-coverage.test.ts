@@ -17,7 +17,7 @@ describe('remaining visual type coverage', () => {
       const starter = typeStarter(type);
       if (starter) {
         expect(starter.type).toBe(type);
-        expect(starter.nodes.length + starter.zones.length).toBeGreaterThan(0);
+        expect(starter.nodes.length + starter.zones.length + (starter.matrix ? 1 : 0)).toBeGreaterThan(0);
       }
     }
   });

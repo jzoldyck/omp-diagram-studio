@@ -7,7 +7,7 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import path, { basename, dirname } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { emptyIR, applyOps, type DiagramIR, type GraphOp } from '../core/ir';
+import { emptyIR, applyOps, normalizeDiagramIR, type DiagramIR, type GraphOp } from '../core/ir';
 import { validatePatch } from '../core/omp-bridge';
 
 export const DEFAULT_IR_FILE = '.studio-live.json';
@@ -212,7 +212,7 @@ export class IrStore {
     try {
       const raw = await readFile(path, 'utf8');
       const parsed: unknown = JSON.parse(raw);
-      ir = isDiagramIR(parsed) ? parsed : emptyIR();
+      ir = isDiagramIR(parsed) ? normalizeDiagramIR(parsed) : emptyIR();
       const h = this.hash(path, ir);
       changed = this.hashes.get(path) !== h;
       this.hashes.set(path, h);
@@ -230,18 +230,20 @@ export class IrStore {
   /** PUT: validate + write atomically + broadcast. */
   async write(path: string, ir: unknown): Promise<IrWriteResult> {
     if (!isDiagramIR(ir)) return { error: 'ir must be DiagramIR: version 1 with nodes[] and edges[]' };
-    const text = JSON.stringify(ir, null, 2);
+    let normalized: DiagramIR;
+    try { normalized = normalizeDiagramIR(ir); } catch (error) { return { error: (error as Error).message }; }
+    const text = JSON.stringify(normalized, null, 2);
     const prev = this.hashes.get(path);
     const next = createHash('sha256').update(text).digest('hex');
     if (prev !== next) {
       await writeAtomicClean(path, text);
       this.hashes.set(path, next);
       this.revs.set(path, (this.revs.get(path) ?? 0) + 1);
-      this.cache.set(path, ir);
+      this.cache.set(path, normalized);
     }
     const rev = this.revs.get(path) ?? 1;
-    this.broadcast(path, rev, ir);
-    return { ir, rev };
+    this.broadcast(path, rev, normalized);
+    return { ir: normalized, rev };
   }
 
   /** PATCH: validate/repair ops, apply against on-disk IR (pins kept unless explicitly moved), write + broadcast. */

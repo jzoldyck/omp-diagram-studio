@@ -124,15 +124,38 @@ export function typeStarter(type: DiagramType): DiagramIR | null {
       node('notebook', 'JupyterLab', 740, 200, { sublabel: 'Python · R', tag: 'NOTEBOOK', w: 180, zone: 'platform' }),
       node('bi', 'BI and reports', 1000, 120, { role: 'input', sublabel: 'Tableau · Power BI' }), node('website', 'Public website', 1000, 240, { role: 'input', sublabel: 'HTTPS portal' }),
     ], [edge('jdbc', 'database', 'ingest', 'JDBC', 'link'), edge('sftp', 'sftp', 'ingest', 'SFTP', 'link'), edge('write', 'ingest', 'store', 'WRITE'), edge('read', 'store', 'notebook', 'READ'), edge('serve-bi', 'query', 'bi', 'JDBC', 'accent'), edge('serve-web', 'query', 'website', 'HTTPS', 'accent')]);
-    case 'dp-security-matrix': return starter(type, 'Platform access matrix', [
-      node('keycloak', 'Keycloak', 40, 160, { sublabel: 'SSO', w: 220, h: 64 }), node('minio', 'MinIO · raw bucket', 40, 240, { sublabel: 'S3 API', w: 220, h: 64 }),
-      node('trino', 'Trino · aggregated', 40, 320, { role: 'focal', sublabel: 'SQL catalog', w: 220, h: 64 }),
-      node('admins', 'Data Administrators', 320, 80, { role: 'security', sublabel: 'DL-DataAdmins', w: 180, h: 64 }),
-      node('engineers', 'Data Engineers', 520, 80, { sublabel: 'DL-DataEngineers', w: 180, h: 64 }),
-      node('consumers', 'Data Consumers', 720, 80, { role: 'input', sublabel: 'DL-DataConsumers', w: 180, h: 64 }),
-      node('full', 'Full', 320, 240, { role: 'security', sublabel: 'Admin', w: 180, h: 56 }), node('rw', 'R/W', 520, 240, { sublabel: 'read + write', w: 180, h: 56 }),
-      node('select', 'SELECT only', 720, 320, { role: 'focal', sublabel: 'sole consumer access', w: 180, h: 64 }),
-    ]);
+    case 'dp-security-matrix': {
+      const ir = starter(type, 'Platform access matrix', []);
+      ir.meta.subtitle = 'Data roles × platform components';
+      ir.matrix = {
+        roles: [
+          { id: 'admins', name: 'Data Administrators', code: 'DL-DataAdmins' },
+          { id: 'engineers', name: 'Data Engineers', code: 'DL-DataEngineers' },
+          { id: 'scientists', name: 'Data Scientists', code: 'DL-DataScientists' },
+          { id: 'consumers', name: 'Data Consumers', code: 'DL-DataConsumers' },
+        ],
+        components: [
+          { id: 'keycloak', name: 'Keycloak', hint: 'SSO' },
+          { id: 'minio', name: 'MinIO · raw bucket', hint: 'S3 API' },
+          { id: 'trino', name: 'Trino · aggregated', hint: 'SQL catalog' },
+        ],
+        cells: [
+          { componentId: 'keycloak', roleId: 'admins', value: 'Admin', level: 'full' },
+          { componentId: 'keycloak', roleId: 'engineers', value: 'Login', level: 'read' },
+          { componentId: 'keycloak', roleId: 'scientists', value: 'Login', level: 'read' },
+          { componentId: 'keycloak', roleId: 'consumers', value: 'Login', level: 'read' },
+          { componentId: 'minio', roleId: 'admins', value: 'Full', level: 'full' },
+          { componentId: 'minio', roleId: 'engineers', value: 'R/W', level: 'rw' },
+          { componentId: 'minio', roleId: 'scientists', value: 'Read', level: 'read' },
+          { componentId: 'trino', roleId: 'admins', value: 'Full', level: 'full' },
+          { componentId: 'trino', roleId: 'engineers', value: 'R/W', level: 'rw' },
+          { componentId: 'trino', roleId: 'scientists', value: 'SELECT', level: 'read' },
+          { componentId: 'trino', roleId: 'consumers', value: 'SELECT only', level: 'read', focal: true, sub: 'sole consumer access' },
+        ],
+        none_label: 'No access',
+      };
+      return ir;
+    }
     case 'fishbone': return starter(type, 'Checkout latency incident', [
       node('effect', 'Checkout p99 latency increased', 920, 260, { role: 'focal', sublabel: 'observed effect', tag: 'EFFECT', w: 240, h: 88 }),
       node('data', 'Data', 80, 80, { role: 'focal', sublabel: 'confirmed root cause', tag: 'ROOT CAUSE', w: 180, h: 64 }),

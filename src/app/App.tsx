@@ -12,6 +12,8 @@ import { extractIrFromHtml, patchHtmlWithDiagram } from './html-roundtrip';
 import { renderSVG } from './export';
 import { ChartPreview, isChartType } from './chart-render';
 import { TypePreview, isGraphBackedType } from './type-render';
+import { MatrixEditor } from './MatrixEditor';
+import { normalizeDiagramIR } from '../core/ir';
 import { typeStarter } from './type-starters';
 
 const LS_KEY = 'omp-diagram-studio:ir';
@@ -32,7 +34,7 @@ export function App() {
       const raw = localStorage.getItem(LS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as DiagramIR;
-        if (parsed && parsed.version === 1) return parsed;
+        if (parsed && parsed.version === 1) return normalizeDiagramIR(parsed);
       }
     } catch { /* fall through to empty */ }
     return emptyIR();
@@ -113,10 +115,11 @@ export function App() {
         try {
           const payload = JSON.parse((ev as MessageEvent).data) as { ir: DiagramIR };
           if (payload.ir && payload.ir.version === 1) {
-            const serialized = JSON.stringify(payload.ir);
+            const normalized = normalizeDiagramIR(payload.ir);
+            const serialized = JSON.stringify(normalized);
             if (serialized === serverSyncRef.current) return;
             serverSyncRef.current = serialized;
-            setIr(payload.ir);
+            setIr(normalized);
           }
         } catch { /* malformed event */ }
       });
@@ -173,8 +176,9 @@ export function App() {
             if (res.ok) {
               const loaded = await res.json() as DiagramIR;
               if (loaded && loaded.version === 1) {
-                serverSyncRef.current = JSON.stringify(loaded);
-                setIr(loaded);
+                const normalized = normalizeDiagramIR(loaded);
+                serverSyncRef.current = JSON.stringify(normalized);
+                setIr(normalized);
               }
             }
           } catch { /* offline */ }
@@ -196,9 +200,10 @@ export function App() {
           if (res.ok && !cancelled) {
             const loaded = await res.json() as DiagramIR;
             if (loaded && loaded.version === 1 &&
-                (loaded.nodes.length > 0 || loaded.edges.length > 0 || loaded.zones.length > 0)) {
-              serverSyncRef.current = JSON.stringify(loaded);
-              setIr(loaded);
+                (loaded.nodes.length > 0 || loaded.edges.length > 0 || loaded.zones.length > 0 || loaded.matrix)) {
+              const normalized = normalizeDiagramIR(loaded);
+              serverSyncRef.current = JSON.stringify(normalized);
+              setIr(normalized);
             }
           }
         } catch { /* offline */ }
@@ -234,7 +239,7 @@ export function App() {
       const file = input.files?.[0];
       if (!file) return;
       try {
-        const parsed = JSON.parse(await file.text()) as DiagramIR;
+        const parsed = normalizeDiagramIR(JSON.parse(await file.text()));
         if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
           setToast('open: not a Diagram IR v1 JSON file');
           return;
@@ -259,8 +264,9 @@ export function App() {
       try {
         const rawHtml = await file.text();
         const extracted = extractIrFromHtml(rawHtml);
-        serverSyncRef.current = JSON.stringify(extracted.ir);
-        setIr(extracted.ir);
+        const normalized = normalizeDiagramIR(extracted.ir);
+        serverSyncRef.current = JSON.stringify(normalized);
+        setIr(normalized);
         setLinkedHtml({
           mode: 'browser',
           path: file.name,
@@ -623,7 +629,8 @@ export function App() {
       const starter = typeStarter(type);
       if (starter) {
         const before = irRef.current;
-        const after = { ...starter, meta: { ...starter.meta, theme: before.meta.theme, skin: before.meta.skin } };
+        const after = type === 'dp-security-matrix' ? starter : { ...starter, meta: { ...starter.meta, theme: before.meta.theme, skin: before.meta.skin } };
+        if (type === 'dp-security-matrix') after.meta = { ...after.meta, theme: before.meta.theme, skin: before.meta.skin };
         setIr(after);
         setHistory(h => [...h.slice(-49), { before, after }]);
         setRedoStack([]);
@@ -676,7 +683,7 @@ export function App() {
     { label: 'Save JSON', key: '', run: () => doExport('json') },
     { label: 'Undo', key: '⌘Z', run: undo },
     { label: 'Redo', key: '⇧⌘Z', run: redo },
-  ], [newDiagram, addZone, selection, ir.zones, toggleDetail, changeType, openHtmlFile, linkedHtml, saveBackHtml, doTidy, doFit, doExport, undo, redo, doImport, triggerRename, openJson, openOmp, REDRAW_PROMPT]);
+  ], [newDiagram, addZone, selection, ir.zones, ir.type, ir.matrix, toggleDetail, changeType, openHtmlFile, linkedHtml, saveBackHtml, doTidy, doFit, doExport, undo, redo, doImport, triggerRename, openJson, openOmp, REDRAW_PROMPT]);
 
   const filteredCommands = paletteCommands.filter(c => c.label.toLowerCase().includes(paletteQuery.toLowerCase()));
 
@@ -855,6 +862,7 @@ export function App() {
             <span>Used by SVG/HTML/PNG export and the canvas preview.</span>
           </div>
         )}
+        {ir.type === 'dp-security-matrix' && <MatrixEditor ir={ir} onChange={mutate} onError={setToast} theme={theme} />}
         {!isChartType(ir.type) && !isGraphBackedType(ir.type) && <InspectorBar
         ir={ir}
         selection={selection}

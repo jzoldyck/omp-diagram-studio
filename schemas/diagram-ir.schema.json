@@ -19,11 +19,9 @@
         "detail": { "enum": ["balanced", "faithful", "simplified"], "default": "balanced" },
         "legend": { "type": "boolean" },
         "series": {
-          "type": "array",
-          "maxItems": 12,
+          "type": "array", "maxItems": 12,
           "items": {
-            "type": "object",
-            "required": ["id", "label", "values"],
+            "type": "object", "required": ["id", "label", "values"],
             "properties": {
               "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
               "label": { "type": "string", "maxLength": 80 },
@@ -35,69 +33,42 @@
       }
     },
     "zones": {
-      "type": "array",
-      "maxItems": 32,
+      "type": "array", "maxItems": 32,
       "items": {
-        "type": "object",
-        "required": ["id", "label"],
+        "type": "object", "required": ["id", "label"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
           "label": { "type": "string", "maxLength": 60 },
           "meta": { "type": "string", "maxLength": 40 },
           "parent": { "type": ["string", "null"] },
           "icon": { "type": "string", "maxLength": 24 },
-          "style": {
-            "enum": ["default", "dashed", "tinted", "retiring", "target", "proposed", "active"],
-            "default": "default"
-          },
+          "style": { "enum": ["default", "dashed", "tinted", "retiring", "target", "proposed", "active"], "default": "default" },
           "align": { "enum": ["left", "right"], "default": "left" },
           "fontSize": { "type": "number", "minimum": 8, "maximum": 24 },
           "cutout": {
-            "type": ["object", "null"],
-            "required": ["corner", "w", "h"],
-            "properties": {
-              "corner": { "enum": ["top-left", "top-right", "bottom-left", "bottom-right"] },
-              "w": { "type": "number" },
-              "h": { "type": "number" }
-            }
+            "type": ["object", "null"], "required": ["corner", "w", "h"],
+            "properties": { "corner": { "enum": ["top-left", "top-right", "bottom-left", "bottom-right"] }, "w": { "type": "number" }, "h": { "type": "number" } }
           },
-          "points": {
-            "type": ["array", "null"],
-            "items": {
-              "type": "array",
-              "minItems": 2,
-              "maxItems": 2,
-              "items": { "type": "number" }
-            }
-          },
-          "x": { "type": "number" }, "y": { "type": "number" },
-          "w": { "type": "number" }, "h": { "type": "number" }
+          "points": { "type": ["array", "null"], "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } } },
+          "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" }
         }
       }
     },
     "nodes": {
       "type": "array",
       "items": {
-        "type": "object",
-        "required": ["id", "label"],
+        "type": "object", "required": ["id", "label"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
           "label": { "type": "string", "maxLength": 80 },
           "sublabel": { "type": "string", "maxLength": 240 },
           "tag": { "type": "string", "maxLength": 16 },
-          "role": {
-            "enum": ["focal", "backend", "store", "external", "input", "optional", "security"],
-            "default": "backend"
-          },
-          "status": {
-            "enum": ["default", "retiring", "target", "proposed", "active"],
-            "default": "default"
-          },
+          "role": { "enum": ["focal", "backend", "store", "external", "input", "optional", "security"], "default": "backend" },
+          "status": { "enum": ["default", "retiring", "target", "proposed", "active"], "default": "default" },
           "icon": { "type": "string", "maxLength": 24 },
           "align": { "enum": ["center", "left"], "default": "center" },
           "fontSize": { "type": "number", "minimum": 8, "maximum": 24 },
-          "x": { "type": "number" }, "y": { "type": "number" },
-          "w": { "type": "number" }, "h": { "type": "number" },
+          "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" },
           "pinned": { "type": "boolean", "default": false },
           "zone": { "type": ["string", "null"] }
         }
@@ -106,18 +77,52 @@
     "edges": {
       "type": "array",
       "items": {
-        "type": "object",
-        "required": ["id", "source", "target"],
+        "type": "object", "required": ["id", "source", "target"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
-          "source": { "type": "string" },
-          "target": { "type": "string" },
-          "label": { "type": "string", "maxLength": 28 },
+          "source": { "type": "string" }, "target": { "type": "string" },
+          "label": { "type": "string", "maxLength": 80 },
           "style": { "enum": ["default", "accent", "link", "dashed"], "default": "default" },
           "bidirectional": { "type": "boolean", "default": false },
           "sourceDir": { "enum": ["auto", "left", "right", "top", "bottom"], "default": "auto" },
           "targetDir": { "enum": ["auto", "left", "right", "top", "bottom"], "default": "auto" }
         }
+      }
+    },
+    "matrix": {
+      "type": "object",
+      "required": ["roles", "components", "cells"],
+      "properties": {
+        "roles": { "type": "array", "minItems": 2, "maxItems": 6, "items": { "$ref": "#/definitions/matrixEntity" } },
+        "components": { "type": "array", "minItems": 2, "maxItems": 14, "items": { "$ref": "#/definitions/matrixEntity" } },
+        "cells": {
+          "type": "array", "maxItems": 84,
+          "items": {
+            "type": "object", "required": ["componentId", "roleId", "value", "level"],
+            "properties": {
+              "componentId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
+              "roleId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
+              "value": { "type": "string", "maxLength": 80 },
+              "level": { "enum": ["full", "rw", "read", "none"] },
+              "focal": { "type": "boolean", "default": false },
+              "sub": { "type": "string", "maxLength": 120 },
+              "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+            }
+          }
+        },
+        "none_label": { "type": "string", "maxLength": 80, "default": "No access" }
+      }
+    }
+  },
+  "definitions": {
+    "matrixEntity": {
+      "type": "object", "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "code": { "type": "string", "maxLength": 120 },
+        "hint": { "type": "string", "maxLength": 120 },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
       }
     }
   }

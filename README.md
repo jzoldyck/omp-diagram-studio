@@ -21,7 +21,13 @@ The toolbar `TYPE` selector exposes all 41 `diagram-design` visual-type names.
 - Existing editable graph canvas retained for `architecture`, `flowchart`, and `nested`; their nodes, zones, edges, pins, routing, and exports remain available.
 - Empty graph-backed diagrams load an explicit type-appropriate starter when the type is selected. Selecting a type never rewrites existing pinned content.
 - All SVG exports include accessible `<title>`/`<desc>`. Structural renderers render saved IR content; predefined starter labels and values remain part of the starter example.
-- Structural previews are read-only; full node/zone/edge editing, pinned dragging, tidy, and the graph inspector remain available on the existing graph canvas. Advanced parametric features from every type reference (for example UML relationship marker vocabulary, full Wardley movement semantics, and editable per-cell `dp-security-matrix` data) are not implemented. The matrix preview currently demonstrates a fixed starter grid rather than a general cell-data contract.
+- Structural previews are read-only except `dp-security-matrix`, which has a dedicated per-cell editor. Full node/zone/edge editing, pinned dragging, tidy, and the graph inspector remain available on the existing graph canvas. Advanced parametric features from other type references (for example UML relationship marker vocabulary and full Wardley movement semantics) are not implemented.
++
++### DP security matrix editor
++
++Select `dp-security-matrix` on an empty diagram to load an explicit starter backed by optional top-level `matrix` IR data. The editor supports 2–6 ordered roles, 2–14 ordered components, stable IDs, role codes, component hints/colors, and cells keyed by `componentId`/`roleId`. Cell values use `full | rw | read | none`, with optional `sub`, `#RRGGBB` color, and at most one `focal` cell. Omitted cells render `none_label` (default `No access`). The renderer emits no connectors and shows a legend only for levels in use.
++
++Matrix edits use matrix-aware `GraphOp`s through the same undo/redo, autosave/localStorage, server IR, JSON/HTML/SVG export, and omp patch-validation paths as graph edits. Existing IR v1 diagrams remain valid; the legacy fixed matrix demo can be normalized without storing permissions in nodes or edges.
 
 ## Quick start
 
@@ -152,7 +158,7 @@ Mouse & touch: drag empty paper (or hold `Space` / toggle `PAN` / middle-click) 
 - `src/core/router.ts` — orthogonal router, fanning, hops, label masks, 6-rule verifier
 - `src/core/omp-bridge.ts` — patch validation/repair, JSON salvage, fixtures, prompt builder
 - `src/server/main.ts` + `src/server/omp-spawn.ts` — localhost server + omp spawn
-- `src/app/` — Canvas, OmpPanel, App shell, skin, tidy, import, export, starters
+- `src/app/` — Canvas, OmpPanel, App shell, MatrixEditor, skin, tidy, import, export, starters
 - `schemas/` — IR + patch JSON Schema
 - `samples/` — app-generated exports (html/svg/png)
 - `screenshots/` — full E2E visual log of every state

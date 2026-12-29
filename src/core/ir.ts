@@ -83,6 +83,19 @@ export interface ChartSeries {
   color?: 'accent' | 'link' | 'muted';
 }
 
+export type MatrixLevel = 'full' | 'rw' | 'read' | 'none';
+export interface MatrixEntity { id: string; name: string; code?: string; hint?: string; color?: string | null }
+export interface MatrixCell {
+  componentId: string; roleId: string; value: string; level: MatrixLevel;
+  focal?: boolean; sub?: string; color?: string;
+}
+export interface MatrixIR {
+  roles: MatrixEntity[];
+  components: MatrixEntity[];
+  cells: MatrixCell[];
+  none_label?: string;
+}
+
 export interface DiagramIR {
   version: 1;
   type: DiagramType;
@@ -99,6 +112,8 @@ export interface DiagramIR {
   zones: ZoneIR[];
   nodes: NodeIR[];
   edges: EdgeIR[];
+  /** Optional per-cell matrix data. Kept separate from graph nodes/edges. */
+  matrix?: MatrixIR;
 }
 
 // ---------- helpers ----------
@@ -549,7 +564,16 @@ export type GraphOp =
   | { op: 'move_zone'; id: string; dx: number; dy: number }
   | { op: 'resize_zone'; id: string; w: number; h: number; x?: number; y?: number }
   | { op: 'remove_zone'; id: string }
-  | { op: 'update_meta'; title?: string; subtitle?: string; detail?: DetailLevel; legend?: boolean; type?: DiagramType; series?: ChartSeries[] };
+  | { op: 'update_meta'; title?: string; subtitle?: string; detail?: DetailLevel; legend?: boolean; type?: DiagramType; series?: ChartSeries[] }
+  | { op: 'add_matrix_role'; entity: MatrixEntity }
+  | { op: 'update_matrix_role'; id: string; entity: Partial<MatrixEntity> & { color?: string | null } }
+  | { op: 'remove_matrix_role'; id: string }
+  | { op: 'add_matrix_component'; entity: MatrixEntity }
+  | { op: 'update_matrix_component'; id: string; entity: Partial<MatrixEntity> & { color?: string | null } }
+  | { op: 'remove_matrix_component'; id: string }
+  | { op: 'upsert_matrix_cell'; cell: MatrixCell }
+  | { op: 'remove_matrix_cell'; componentId: string; roleId: string }
+  | { op: 'update_matrix'; none_label?: string | null };
 
 export function humanOp(op: GraphOp): string {
   switch (op.op) {
@@ -567,7 +591,67 @@ export function humanOp(op: GraphOp): string {
     case 'resize_zone': return `Resize zone "${op.id}" → ${op.w}×${op.h}`;
     case 'remove_zone': return `Remove zone "${op.id}"`;
     case 'update_meta': return `Update meta${op.title ? ` → "${op.title}"` : ''}${op.type ? ` → ${op.type}` : ''}${op.detail ? ` [${op.detail}]` : ''}`;
+    case 'add_matrix_role': return `Add matrix role "${op.entity.name}"`;
+    case 'update_matrix_role': return `Update matrix role "${op.id}"`;
+    case 'remove_matrix_role': return `Remove matrix role "${op.id}"`;
+    case 'add_matrix_component': return `Add matrix component "${op.entity.name}"`;
+    case 'update_matrix_component': return `Update matrix component "${op.id}"`;
+    case 'remove_matrix_component': return `Remove matrix component "${op.id}"`;
+    case 'upsert_matrix_cell': return `Set matrix cell ${op.cell.componentId}/${op.cell.roleId} to ${op.cell.level}`;
+    case 'remove_matrix_cell': return `Remove matrix cell ${op.componentId}/${op.roleId}`;
+    case 'update_matrix': return 'Update matrix defaults';
   }
+}
+
+const MATRIX_LEVELS: MatrixLevel[] = ['full', 'rw', 'read', 'none'];
+const MATRIX_COLOR = /^#[0-9a-fA-F]{6}$/;
+function matrixEntity(value: MatrixEntity, label = 'name'): MatrixEntity {
+  if (!/^[a-zA-Z0-9_-]{1,40}$/.test(value.id) || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 80) {
+    throw new Error(`matrix ${label} needs a stable id and name`);
+  }
+  for (const key of ['code', 'hint'] as const) {
+    const text = value[key];
+    if (text !== undefined && (typeof text !== 'string' || text.length > 120)) throw new Error(`matrix ${label}.${key} must be at most 120 characters`);
+  }
+  const entity: MatrixEntity = { ...value, name: value.name.trim() };
+  for (const key of ['code', 'hint', 'color'] as const) {
+    if (entity[key] !== undefined) {
+      if (key === 'color') entity.color = matrixColor(entity.color);
+      else entity[key] = entity[key]?.trim() || undefined;
+    }
+  }
+  return entity;
+}
+function matrixColor(color?: string | null): string | undefined {
+  if (color !== undefined && color !== null && (typeof color !== 'string' || !MATRIX_COLOR.test(color))) throw new Error('matrix colors must use #RRGGBB');
+  return color ? color.toLowerCase() : undefined;
+}
+function requireMatrix(ir: DiagramIR): MatrixIR {
+  if (ir.type !== 'dp-security-matrix') throw new Error('matrix ops require dp-security-matrix type');
+  if (!ir.matrix) throw new Error('matrix data missing; load the matrix starter first');
+  return ir.matrix;
+}
+function validateMatrix(matrix: MatrixIR): void {
+  if (matrix.roles.length < 2 || matrix.roles.length > 6) throw new Error('matrix requires 2–6 roles');
+  if (matrix.components.length < 2 || matrix.components.length > 14) throw new Error('matrix requires 2–14 components');
+  if (new Set(matrix.roles.map(r => r.id)).size !== matrix.roles.length || new Set(matrix.components.map(c => c.id)).size !== matrix.components.length) throw new Error('matrix ids must be unique');
+  const cells = new Set<string>();
+  let focal = 0;
+  for (const cell of matrix.cells) {
+    if (!matrix.components.some(c => c.id === cell.componentId) || !matrix.roles.some(r => r.id === cell.roleId)) throw new Error(`matrix cell ${cell.componentId}/${cell.roleId} references a missing entity`);
+    if (!MATRIX_LEVELS.includes(cell.level)) throw new Error(`matrix cell ${cell.componentId}/${cell.roleId} has invalid level`);
+    if (typeof cell.value !== 'string' || cell.value.length > 80) throw new Error('matrix cell value must be at most 80 characters');
+    if (cell.sub !== undefined && (typeof cell.sub !== 'string' || cell.sub.length > 120)) throw new Error('matrix cell sub must be at most 120 characters');
+    matrixColor(cell.color);
+    const key = `${cell.componentId}/${cell.roleId}`;
+    if (cells.has(key)) throw new Error(`duplicate matrix cell ${key}`);
+    cells.add(key);
+    if (cell.focal) focal++;
+  }
+  if (focal > 1) throw new Error('matrix allows at most one focal cell');
+  if (matrix.none_label !== undefined && (typeof matrix.none_label !== 'string' || matrix.none_label.length > 80)) throw new Error('matrix none_label must be at most 80 characters');
+  const colors = matrix.cells.filter(c => c.color).length + [...matrix.roles, ...matrix.components].filter(c => c.color).length;
+  if (colors > 5) throw new Error('matrix allows at most 5 custom-colored entities');
 }
 
 function hasEndpoint(ir: DiagramIR, id: string): boolean {
@@ -578,6 +662,9 @@ function hasEndpoint(ir: DiagramIR, id: string): boolean {
 export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applied: GraphOp[]; rejected: string[] } {
   const cur: DiagramIR = structuredClone(ir);
   if (!Array.isArray(cur.zones)) cur.zones = [];
+  if (cur.type === 'dp-security-matrix' && !cur.matrix && cur.nodes.some(n => n.id === 'keycloak')) {
+    cur.matrix = { roles: [], components: [], cells: [], none_label: 'No access' };
+  }
   const applied: GraphOp[] = [];
   const rejected: string[] = [];
   for (const op of ops) {
@@ -773,12 +860,87 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           cur.edges = cur.edges.filter(e => e.source !== op.id && e.target !== op.id);
           break;
         }
+        case 'add_matrix_role': {
+          const matrix = requireMatrix(cur);
+          if (matrix.roles.length >= 6) throw new Error('max 6 matrix roles');
+          matrix.roles.push(matrixEntity(op.entity, 'role'));
+          validateMatrix(matrix);
+          break;
+        }
+        case 'update_matrix_role': {
+          const matrix = requireMatrix(cur);
+          const index = matrix.roles.findIndex(r => r.id === op.id);
+          if (index < 0) throw new Error(`matrix role ${op.id} missing`);
+          const previous = matrix.roles[index];
+          matrix.roles[index] = matrixEntity({ ...previous, ...op.entity, id: op.id, color: op.entity.color === null ? undefined : op.entity.color !== undefined ? op.entity.color : previous.color }, 'role');
+          validateMatrix(matrix);
+          break;
+        }
+        case 'remove_matrix_role': {
+          const matrix = requireMatrix(cur);
+          if (matrix.roles.length <= 2) throw new Error('matrix requires at least 2 roles');
+          if (!matrix.roles.some(r => r.id === op.id)) throw new Error(`matrix role ${op.id} missing`);
+          matrix.roles = matrix.roles.filter(r => r.id !== op.id);
+          matrix.cells = matrix.cells.filter(c => c.roleId !== op.id);
+          validateMatrix(matrix);
+          break;
+        }
+        case 'add_matrix_component': {
+          const matrix = requireMatrix(cur);
+          if (matrix.components.length >= 14) throw new Error('max 14 matrix components');
+          matrix.components.push({ ...matrixEntity(op.entity, 'component'), color: matrixColor(op.entity.color) });
+          validateMatrix(matrix);
+          break;
+        }
+        case 'update_matrix_component': {
+          const matrix = requireMatrix(cur);
+          const index = matrix.components.findIndex(c => c.id === op.id);
+          if (index < 0) throw new Error(`matrix component ${op.id} missing`);
+          const previous = matrix.components[index];
+          matrix.components[index] = matrixEntity({ ...previous, ...op.entity, id: op.id, color: op.entity.color === null ? undefined : op.entity.color !== undefined ? op.entity.color : previous.color }, 'component');
+          validateMatrix(matrix);
+          break;
+        }
+        case 'remove_matrix_component': {
+          const matrix = requireMatrix(cur);
+          if (matrix.components.length <= 2) throw new Error('matrix requires at least 2 components');
+          if (!matrix.components.some(c => c.id === op.id)) throw new Error(`matrix component ${op.id} missing`);
+          matrix.components = matrix.components.filter(c => c.id !== op.id);
+          matrix.cells = matrix.cells.filter(c => c.componentId !== op.id);
+          validateMatrix(matrix);
+          break;
+        }
+        case 'upsert_matrix_cell': {
+          const matrix = requireMatrix(cur);
+          const cell: MatrixCell = { ...op.cell, value: op.cell.value.trim(), sub: op.cell.sub?.trim() || undefined, color: matrixColor(op.cell.color), focal: op.cell.focal || undefined };
+          if (cell.focal && matrix.cells.some(c => c.focal && (c.componentId !== cell.componentId || c.roleId !== cell.roleId))) throw new Error('matrix allows at most one focal cell');
+          matrix.cells = matrix.cells.filter(c => c.componentId !== cell.componentId || c.roleId !== cell.roleId);
+          matrix.cells.push(cell);
+          validateMatrix(matrix);
+          break;
+        }
+        case 'remove_matrix_cell': {
+          const matrix = requireMatrix(cur);
+          matrix.cells = matrix.cells.filter(c => c.componentId !== op.componentId || c.roleId !== op.roleId);
+          validateMatrix(matrix);
+          break;
+        }
+        case 'update_matrix': {
+          const matrix = requireMatrix(cur);
+          matrix.none_label = op.none_label === null ? undefined : op.none_label?.trim() || undefined;
+          validateMatrix(matrix);
+          break;
+        }
         case 'update_meta': {
           if (op.title !== undefined) cur.meta.title = op.title;
           if (op.subtitle !== undefined) cur.meta.subtitle = op.subtitle || undefined;
           if (op.detail !== undefined) cur.meta.detail = op.detail;
           if (op.legend !== undefined) cur.meta.legend = op.legend;
-          if (op.type !== undefined) cur.type = op.type;
+          if (op.type !== undefined) {
+            if (op.type !== 'dp-security-matrix' && cur.matrix) cur.matrix = undefined;
+            if (op.type === 'dp-security-matrix' && !cur.matrix) cur.matrix = { roles: [], components: [], cells: [], none_label: 'No access' };
+            cur.type = op.type;
+          }
           if (op.series !== undefined) cur.meta.series = op.series.map(s => ({ ...s, values: [...s.values] }));
           break;
         }
@@ -889,10 +1051,62 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         });
         break;
       }
+      case 'add_matrix_role': inv.push({ op: 'remove_matrix_role', id: op.entity.id }); break;
+      case 'remove_matrix_role': {
+        const entity = before.matrix?.roles.find(r => r.id === op.id);
+        if (entity) inv.push({ op: 'add_matrix_role', entity });
+        before.matrix?.cells.filter(c => c.roleId === op.id).forEach(c => inv.push({ op: 'upsert_matrix_cell', cell: c }));
+        break;
+      }
+      case 'update_matrix_role': {
+        const entity = before.matrix?.roles.find(r => r.id === op.id);
+        if (entity) inv.push({ op: 'update_matrix_role', id: op.id, entity: { ...entity, color: entity.color ?? null } });
+        break;
+      }
+      case 'add_matrix_component': inv.push({ op: 'remove_matrix_component', id: op.entity.id }); break;
+      case 'remove_matrix_component': {
+        const entity = before.matrix?.components.find(c => c.id === op.id);
+        if (entity) inv.push({ op: 'add_matrix_component', entity });
+        before.matrix?.cells.filter(c => c.componentId === op.id).forEach(c => inv.push({ op: 'upsert_matrix_cell', cell: c }));
+        break;
+      }
+      case 'update_matrix_component': {
+        const entity = before.matrix?.components.find(c => c.id === op.id);
+        if (entity) inv.push({ op: 'update_matrix_component', id: op.id, entity: { ...entity, color: entity.color ?? null } });
+        break;
+      }
+      case 'upsert_matrix_cell': {
+        const cell = before.matrix?.cells.find(c => c.componentId === op.cell.componentId && c.roleId === op.cell.roleId);
+        inv.push(cell ? { op: 'upsert_matrix_cell', cell } : { op: 'remove_matrix_cell', componentId: op.cell.componentId, roleId: op.cell.roleId });
+        break;
+      }
+      case 'remove_matrix_cell': {
+        const cell = before.matrix?.cells.find(c => c.componentId === op.componentId && c.roleId === op.roleId);
+        if (cell) inv.push({ op: 'upsert_matrix_cell', cell });
+        break;
+      }
+      case 'update_matrix': inv.push({ op: 'update_matrix', none_label: before.matrix?.none_label ?? null }); break;
     }
   }
   return inv;
 }
+
+/** Normalize legacy IR without changing graph content. The old matrix demo remains renderable. */
+export function normalizeDiagramIR(value: unknown): DiagramIR {
+  if (!value || typeof value !== 'object') throw new Error('Diagram IR must be an object');
+  const ir = structuredClone(value) as DiagramIR;
+  if (ir.version !== 1 || typeof ir.type !== 'string' || !Array.isArray(ir.nodes) || !Array.isArray(ir.edges)) throw new Error('invalid Diagram IR v1');
+  if (!Array.isArray(ir.zones)) ir.zones = [];
+  if (ir.type === 'dp-security-matrix' && !ir.matrix && ir.nodes.some(n => n.id === 'keycloak')) {
+    const roles = ir.nodes.filter(n => ['admins', 'engineers', 'consumers'].includes(n.id)).map(n => ({ id: n.id, name: n.label, code: n.sublabel }));
+    const components = ir.nodes.filter(n => ['keycloak', 'minio', 'trino'].includes(n.id)).map(n => ({ id: n.id, name: n.label, hint: n.sublabel }));
+    ir.matrix = { roles, components, cells: [], none_label: 'No access' };
+  }
+  if (ir.matrix) validateMatrix(ir.matrix);
+  return ir;
+}
+
+export { validateMatrix };
 
 function curEdges(before: DiagramIR, endpointId: string) {
   return before.edges.filter(e => e.source === endpointId || e.target === endpointId);

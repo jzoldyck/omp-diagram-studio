@@ -1,4 +1,4 @@
-import { wrapTextLines, type DiagramIR } from '../core/ir';
+import { normalizeDiagramIR, wrapTextLines, type DiagramIR, type MatrixCell, type MatrixLevel } from '../core/ir';
 import { pathWithHops, routeAll } from '../core/router';
 import { LIGHT_SKIN, DARK_SKIN, type Skin } from './skin';
 
@@ -13,7 +13,7 @@ const GRAPH_TYPES: Record<string, true> = {
 };
 export const isGraphBackedType = (type: string) => GRAPH_TYPES[type] === true;
 
-interface Box { id: string; label: string; sublabel?: string; x: number; y: number; w: number; h: number; role: string; tag?: string }
+interface Box { id: string; label: string; sublabel?: string; x: number; y: number; w: number; h: number; role: string; tag?: string; color?: string }
 interface Link { id?: string; source: string; target: string; label?: string; style?: string; dashed?: boolean }
 
 function box(b: Box, skin: Skin, kind = ''): string {
@@ -88,8 +88,83 @@ function schemaLink(e: Link, nodes: Box[], skin: Skin, index: number): string {
   return `<g data-schema-edge="${esc(e.id ?? String(index))}"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/>${label ? `<rect x="${labelX - label.length * 3 - 4}" y="${labelY - 9}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${labelX}" y="${labelY}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text>` : ''}</g>`;
 }
 
+const MATRIX_GEOMETRY = { left: 12, componentWidth: 208, roleGap: 12, roleWidth: 148, columnGap: 16, right: 48, headerY: 72, headerHeight: 52, firstRowY: 140, rowHeight: 36, rowStride: 40 };
+const MATRIX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const MATRIX_LEGEND: Array<{ level: MatrixLevel; label: string }> = [
+  { level: 'full', label: 'Full / Admin' }, { level: 'rw', label: 'Read / Write' },
+  { level: 'read', label: 'Read only' }, { level: 'none', label: 'No access' },
+];
+
+
+function renderSecurityMatrix(ir: DiagramIR, skin: Skin): { svg: string; width: number; height: number } {
+  const matrix = ir.matrix;
+  if (!matrix) return { svg: '', width: 0, height: 0 };
+  const dark = ir.meta.theme === 'dark';
+  const g = MATRIX_GEOMETRY;
+  const width = g.left + g.componentWidth + g.roleGap + matrix.roles.length * g.roleWidth + (matrix.roles.length - 1) * g.columnGap + g.right;
+  const rowsBottom = g.firstRowY + (matrix.components.length - 1) * g.rowStride + g.rowHeight;
+  const legendY = rowsBottom + 20;
+  const height = legendY + 44;
+  const roleX = (index: number) => g.left + g.componentWidth + g.roleGap + index * (g.roleWidth + g.columnGap);
+  const cellByKey = new Map(matrix.cells.map(cell => [`${cell.componentId}/${cell.roleId}`, cell]));
+  const usedLevels = new Set(matrix.cells.map(cell => cell.level));
+  matrix.components.forEach(component => matrix.roles.forEach(role => {
+    if (!cellByKey.has(`${component.id}/${role.id}`)) usedLevels.add('none');
+  }));
+  const parts: string[] = [
+    `<rect width="${width}" height="${height}" fill="${skin.paper}"/>`,
+    `<g data-dp-security-matrix="permission-grid">`,
+    `<g data-matrix-header><rect x="${g.left}" y="${g.headerY}" width="${g.componentWidth}" height="${g.headerHeight}" rx="6" fill="${dark ? skin.paper2 : '#FFFFFF'}" stroke="${skin.rule}"/><text x="${g.left + g.componentWidth / 2}" y="${g.headerY + 24}" text-anchor="middle" fill="${skin.ink}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">Component</text><text x="${g.left + g.componentWidth / 2}" y="${g.headerY + 40}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">vs. AD group</text></g>`,
+  ];
+  matrix.roles.forEach((role, index) => {
+    const color = role.color && MATRIX_COLOR.test(role.color) ? role.color : undefined;
+    const banner = color ?? skin.ink;
+    const channels = color ? [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) / 255) : [0, 0, 0];
+    const light = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+    const text = color && light > 0.5 ? skin.ink : '#FFFFFF';
+    parts.push(`<g data-matrix-role="${esc(role.id)}"><rect x="${roleX(index)}" y="${g.headerY}" width="${g.roleWidth}" height="${g.headerHeight}" rx="6" fill="${banner}"/><text x="${roleX(index) + g.roleWidth / 2}" y="${g.headerY + 20}" text-anchor="middle" fill="${text}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(role.name)}</text><text x="${roleX(index) + g.roleWidth / 2}" y="${g.headerY + 36}" text-anchor="middle" fill="${text}" opacity="0.85" font-size="8" font-family="${skin.fonts.mono}">${esc(role.code ?? '')}</text></g>`);
+  });
+  matrix.components.forEach((component, row) => {
+    const y = g.firstRowY + row * g.rowStride;
+    const color = component.color && MATRIX_COLOR.test(component.color) ? component.color : undefined;
+    const displayColor = color && dark ? `#${[1, 3, 5].map(i => Math.round(parseInt(color.slice(i, i + 2), 16) + (255 - parseInt(color.slice(i, i + 2), 16)) * 0.15).toString(16).padStart(2, '0')).join('')}` : color;
+    const rgb = displayColor ? [1, 3, 5].map(i => parseInt(displayColor.slice(i, i + 2), 16)) : [0, 0, 0];
+    parts.push(`<g data-matrix-component="${esc(component.id)}"><rect x="${g.left}" y="${y}" width="${g.componentWidth}" height="${g.rowHeight}" rx="4" fill="${displayColor ? `rgba(${rgb.join(',')},${dark ? 0.1 : 0.06})` : dark ? skin.paper2 : '#FFFFFF'}" stroke="${displayColor ? `rgba(${rgb.join(',')},0.45)` : skin.rule}"/><text x="${g.left + 12}" y="${y + 22}" fill="${displayColor ?? skin.ink}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(component.name)}</text>${component.hint ? `<text x="${g.left + g.componentWidth - 12}" y="${y + 22}" text-anchor="end" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${esc(component.hint)}</text>` : ''}</g>`);
+    matrix.roles.forEach((role, col) => {
+      const cell: MatrixCell | undefined = cellByKey.get(`${component.id}/${role.id}`);
+      const level = cell?.level ?? 'none';
+      const value = cell?.value || (level === 'none' ? matrix.none_label ?? 'No access' : '');
+      const x = roleX(col);
+      const custom = !cell?.focal && cell?.color && MATRIX_COLOR.test(cell.color) ? cell.color : undefined;
+      const displayColor = custom && dark ? `#${[1, 3, 5].map(i => Math.round(parseInt(custom.slice(i, i + 2), 16) + (255 - parseInt(custom.slice(i, i + 2), 16)) * 0.15).toString(16).padStart(2, '0')).join('')}` : custom;
+      const rgb = displayColor ? [1, 3, 5].map(i => parseInt(displayColor.slice(i, i + 2), 16)) : [0, 0, 0];
+      const fill = cell?.focal ? skin.accentTint : displayColor ? `rgba(${rgb.join(',')},${dark ? 0.12 : 0.08})` : level === 'full' ? skin.rule : level === 'read' ? (dark ? 'rgba(142,152,172,0.12)' : 'rgba(79,93,117,0.08)') : level === 'rw' ? (dark ? 'rgba(245,245,245,0.06)' : '#FFFFFF') : skin.paper;
+      const stroke = cell?.focal ? skin.accent : displayColor ? `rgba(${rgb.join(',')},0.45)` : skin.rule;
+      const text = cell?.focal || displayColor ? (cell?.focal ? skin.accent : displayColor) : level === 'read' ? skin.muted : level === 'none' ? skin.soft : skin.ink;
+      parts.push(`<g data-matrix-cell="${esc(component.id)}/${esc(role.id)}" data-node-kind="matrix-cell" data-permission="${esc(value)}" data-level="${level}"${cell?.focal ? ' data-focal="true"' : ''}><rect x="${x}" y="${y}" width="${g.roleWidth}" height="${g.rowHeight}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="${cell?.focal ? 1.4 : custom ? 1 : 0.6}"/><text x="${x + g.roleWidth / 2}" y="${y + (cell?.sub || cell?.focal ? 18 : 22)}" text-anchor="middle" fill="${text}" font-size="10" font-weight="${level === 'full' || cell?.focal ? 600 : 400}" font-family="${skin.fonts.sans}">${esc(value)}</text>${cell?.sub ? `<text x="${x + g.roleWidth / 2}" y="${y + 30}" text-anchor="middle" fill="${cell.focal ? skin.accent : displayColor ?? skin.muted}" opacity="0.85" font-size="8" font-family="${skin.fonts.mono}">${esc(cell.sub)}</text>` : ''}</g>`);
+    });
+  });
+  parts.push(`<line x1="${g.left}" y1="${legendY}" x2="${width - g.right}" y2="${legendY}" stroke="${skin.rule}"/><g data-matrix-legend><text x="${g.left}" y="${legendY + 20}" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}" letter-spacing="0.14em">LEGEND</text>`);
+  MATRIX_LEGEND.filter(item => usedLevels.has(item.level)).forEach((item, index) => {
+    const x = g.left + 74 + index * 120;
+    const levelFill = item.level === 'full' ? skin.rule : item.level === 'read' ? 'rgba(79,93,117,0.08)' : item.level === 'rw' ? '#FFFFFF' : skin.paper;
+    parts.push(`<rect x="${x}" y="${legendY + 10}" width="14" height="12" rx="2" fill="${levelFill}" stroke="${skin.rule}"/><text x="${x + 20}" y="${legendY + 20}" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${item.label}</text>`);
+  });
+  parts.push(`</g></g>`);
+  return { svg: parts.join(''), width, height };
+}
+
 /** Type-specific SVG for structural types whose geometry is not a free-form graph. */
 export function renderTypeSvg(ir: DiagramIR): string {
+  if (ir.type === 'dp-security-matrix') {
+    const matrix = normalizeDiagramIR(ir);
+    const skin: Skin = matrix.meta.theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
+    const rendered = renderSecurityMatrix(matrix, skin);
+    if (rendered.svg) {
+      const title = `<title id="type-title">${esc(matrix.meta.title)}</title><desc id="type-desc">Per-cell access permissions for ${matrix.matrix?.components.length ?? 0} components and ${matrix.matrix?.roles.length ?? 0} roles. No connectors.</desc>`;
+      return `<svg data-diagram-type="dp-security-matrix" data-type-renderer="dp-security-matrix" width="${rendered.width}" height="${rendered.height}" viewBox="0 0 ${rendered.width} ${rendered.height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="type-title type-desc">${title}${rendered.svg}</svg>`;
+    }
+  }
   const skin: Skin = ir.meta.theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
   const width = 1280, height = 560;
   const titleId = 'type-title', descId = 'type-desc';
@@ -411,20 +486,6 @@ export function renderTypeSvg(ir: DiagramIR): string {
     ns.forEach(n => {
       const dependents = es.filter(e => e.target === n.id).length;
       parts.push(`<g data-dependency-node="${esc(n.id)}">${box(n, skin, 'dependency-node')}<text x="${n.x + n.w - 8}" y="${n.y + 14}" text-anchor="end" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${dependents} in</text></g>`);
-    });
-    parts.push(`</g>`);
-  } else if (type === 'dp-security-matrix') {
-    const components = ns.filter(n => ['keycloak', 'minio', 'trino'].includes(n.id));
-    const roles = ns.filter(n => ['admins', 'engineers', 'consumers'].includes(n.id));
-    parts.push(`<g data-dp-security-matrix="permission-grid">`);
-    roles.forEach((r, i) => parts.push(`<g data-matrix-role="${esc(r.id)}"><rect x="${320 + i * 200}" y="80" width="180" height="64" rx="6" fill="${skin.ink}"/><text x="${410 + i * 200}" y="108" text-anchor="middle" fill="${skin.paper}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(r.label)}</text><text x="${410 + i * 200}" y="126" text-anchor="middle" fill="${skin.paper}" font-size="8" font-family="${skin.fonts.mono}">${esc(r.sublabel ?? '')}</text></g>`));
-    components.forEach((component, row) => {
-      const y = 180 + row * 80;
-      parts.push(`<g data-matrix-component="${esc(component.id)}"><rect x="40" y="${y}" width="220" height="64" rx="6" fill="${skin.paper}" stroke="${skin.ink}"/><text x="150" y="${y + 28}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(component.label)}</text><text x="150" y="${y + 46}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${esc(component.sublabel ?? '')}</text></g>`);
-      roles.forEach((role, col) => {
-        const value = role.id === 'admins' ? 'Full' : role.id === 'engineers' ? 'R/W' : component.id === 'trino' ? 'SELECT only' : 'Read';
-        parts.push(`<g data-matrix-cell="${esc(component.id)}-${esc(role.id)}" data-node-kind="matrix-cell" data-permission="${esc(value)}"><rect x="${320 + col * 200}" y="${y}" width="180" height="64" rx="6" fill="${value === 'Full' ? skin.accentTint : skin.paper}" stroke="${value === 'SELECT only' ? skin.accent : skin.ruleSolid}"/><text x="${410 + col * 200}" y="${y + 36}" text-anchor="middle" fill="${skin.ink}" font-size="11" font-weight="600" font-family="${skin.fonts.sans}">${esc(value)}</text></g>`);
-      });
     });
     parts.push(`</g>`);
   } else if (type === 'high-level') {

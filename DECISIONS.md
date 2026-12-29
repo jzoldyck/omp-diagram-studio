@@ -2,13 +2,13 @@
 
 Architecture decisions and tradeoffs. Newest entries at the top of each section.
 
-## D21 — Matrix layout preview does not invent a new permission data contract
+## D21 — Parametric DP matrix uses optional matrix IR and matrix-aware ops
 
-**Context (2026-12-29 review).** The `diagram-design` DP security matrix reference requires explicit per-cell values, levels, focal state, colors, and a legend. The existing Diagram IR models nodes, zones, and edges, not matrix cells.
+**Context (2026-12-29).** The DP security matrix reference requires explicit per-cell values, levels, focal state, colors, and a legend. Permissions must not be encoded as graph edges or connectors.
 
-**Decision:** retain the matrix as a read-only starter layout preview and document that its demo values are not a general editable cell-data implementation. Do not misuse edges as hidden permission data or add connectors, which the type reference forbids. A full matrix implementation needs a separate IR/editor contract.
+**Decision:** add optional top-level `DiagramIR.matrix` data with stable role/component IDs and cells keyed by `componentId`/`roleId`. Matrix editing uses matrix-aware `GraphOp`s in the existing reducer, undo/redo, persistence, export, and omp patch-validation paths. Legacy graph IR and other diagram types remain compatible; the old fixed matrix demo has a normalization fallback.
 
-**Consequences:** all 41 types have rendering or starter coverage, but full parametric parity is not claimed. This remains an explicit limitation in README.md and ISSUES.md.
+**Consequences:** the matrix starter and editor are parametric, with 2–6 roles, 2–14 components, one optional focal cell, used-only legend, and no connectors. Other structural previews remain read-only.
 
 ## D20 — Structural type coverage uses dedicated SVG plus explicit graph starters
 

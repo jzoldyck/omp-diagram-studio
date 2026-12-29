@@ -22,13 +22,78 @@
           { "$ref": "#/definitions/move_zone" },
           { "$ref": "#/definitions/resize_zone" },
           { "$ref": "#/definitions/remove_zone" },
-          { "$ref": "#/definitions/update_meta" }
+          { "$ref": "#/definitions/update_meta" },
+          { "$ref": "#/definitions/add_matrix_role" },
+          { "$ref": "#/definitions/update_matrix_role" },
+          { "$ref": "#/definitions/remove_matrix_role" },
+          { "$ref": "#/definitions/add_matrix_component" },
+          { "$ref": "#/definitions/update_matrix_component" },
+          { "$ref": "#/definitions/remove_matrix_component" },
+          { "$ref": "#/definitions/upsert_matrix_cell" },
+          { "$ref": "#/definitions/remove_matrix_cell" },
+          { "$ref": "#/definitions/update_matrix" }
         ]
       }
     },
     "notes": { "type": "string", "maxLength": 500 }
   },
   "definitions": {
+    "matrixEntity": {
+      "type": "object", "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "code": { "type": "string", "maxLength": 120 },
+        "hint": { "type": "string", "maxLength": 120 },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+      }
+    },
+    "matrixCell": {
+      "type": "object", "required": ["componentId", "roleId", "value", "level"],
+      "properties": {
+        "componentId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
+        "roleId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,40}$" },
+        "value": { "type": "string", "maxLength": 80 },
+        "level": { "enum": ["full", "rw", "read", "none"] },
+        "focal": { "type": "boolean" },
+        "sub": { "type": "string", "maxLength": 120 },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+      }
+    },
+    "add_matrix_role": {
+      "type": "object", "required": ["op", "entity"],
+      "properties": { "op": { "const": "add_matrix_role" }, "entity": { "$ref": "#/definitions/matrixEntity" } }
+    },
+    "update_matrix_role": {
+      "type": "object", "required": ["op", "id", "entity"],
+      "properties": { "op": { "const": "update_matrix_role" }, "id": { "type": "string" }, "entity": { "type": "object", "properties": { "name": { "type": "string", "maxLength": 80 }, "code": { "type": "string", "maxLength": 120 }, "hint": { "type": "string", "maxLength": 120 }, "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" } } } }
+    },
+    "remove_matrix_role": {
+      "type": "object", "required": ["op", "id"], "properties": { "op": { "const": "remove_matrix_role" }, "id": { "type": "string" } }
+    },
+    "add_matrix_component": {
+      "type": "object", "required": ["op", "entity"],
+      "properties": { "op": { "const": "add_matrix_component" }, "entity": { "$ref": "#/definitions/matrixEntity" } }
+    },
+    "update_matrix_component": {
+      "type": "object", "required": ["op", "id", "entity"],
+      "properties": { "op": { "const": "update_matrix_component" }, "id": { "type": "string" }, "entity": { "type": "object", "properties": { "name": { "type": "string", "maxLength": 80 }, "code": { "type": "string", "maxLength": 120 }, "hint": { "type": "string", "maxLength": 120 }, "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" } } } }
+    },
+    "remove_matrix_component": {
+      "type": "object", "required": ["op", "id"], "properties": { "op": { "const": "remove_matrix_component" }, "id": { "type": "string" } }
+    },
+    "upsert_matrix_cell": {
+      "type": "object", "required": ["op", "cell"],
+      "properties": { "op": { "const": "upsert_matrix_cell" }, "cell": { "$ref": "#/definitions/matrixCell" } }
+    },
+    "remove_matrix_cell": {
+      "type": "object", "required": ["op", "componentId", "roleId"],
+      "properties": { "op": { "const": "remove_matrix_cell" }, "componentId": { "type": "string" }, "roleId": { "type": "string" } }
+    },
+    "update_matrix": {
+      "type": "object", "required": ["op"],
+      "properties": { "op": { "const": "update_matrix" }, "none_label": { "type": ["string", "null"], "maxLength": 80 } }
+    },
     "add_node": {
       "type": "object", "required": ["op", "id", "label"],
       "properties": {

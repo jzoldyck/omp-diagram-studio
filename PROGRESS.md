@@ -3,6 +3,13 @@
 > Original local-first web app for quick-draft editorial diagrams with human-in-the-loop layout control and OMP AI integration.
 > Resume point: read this file first after any restart.
 
+## 2026-12-29 per-cell DP security matrix
+
+- Implemented optional top-level `matrix` IR with backward-compatible normalization and matrix-aware shared ops.
+- Replaced the fixed matrix starter with an explicit parametric example and added a dedicated editor for roles, components, cells, colors, focal state, and `none_label`.
+- Added focused IR/edit/validation/renderer/export tests and updated D21/README/ISSUES.
+- Verified typecheck, 53 focused tests, production build, and Chromium matrix editing/persistence/export.
+
 ## Environment (preflight 2026-12-29)
 
 | Tool | Status |
