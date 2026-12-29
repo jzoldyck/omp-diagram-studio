@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { applyOps, emptyIR, type DiagramIR, type NodeIR, type ZoneIR } from '../src/core/ir';
-import { alignSelection, autoFitSelection, type SelectionEntity } from '../src/app/selection-layout';
+import { applyOps, emptyIR, invertOps, type DiagramIR, type NodeIR, type ZoneIR } from '../src/core/ir';
+import { validatePatch } from '../src/core/omp-bridge';
+import { alignSelection, autoFitSelection, repositionSelectedChildren, type SelectionEntity } from '../src/app/selection-layout';
 
 function node(id: string, x: number, y: number, w = 100, h = 60, zone: string | null = null): NodeIR {
   return { id, label: id, role: 'backend', x, y, w, h, pinned: false, zone };
@@ -63,6 +64,65 @@ describe('multi-selection alignment', () => {
     const aligned = entities.map(e => ({ ...e, x: 100, y: 100 }));
     expect(alignSelection(aligned, ['a', 'b', 'c'], 'left')).toEqual([]);
     expect(alignSelection(aligned, ['a', 'b', 'c'], 'top')).toEqual([]);
+  });
+});
+
+describe('zone child layout direction and resize', () => {
+  it('persists horizontal and vertical direction through validated GraphOps and exact undo/redo IR', () => {
+    const before = diagram([
+      node('a', 120, 140, 100, 60, 'group'),
+      node('b', 300, 240, 120, 80, 'group'),
+    ], [zone('group', 80, 80)]);
+    const updated = applyOps(before, [{ op: 'update_zone', id: 'group', layoutDirection: 'horizontal' }]);
+    expect(updated.ir.zones[0].layoutDirection).toBe('horizontal');
+    const parsed = validatePatch({ ops: [
+      { op: 'update_zone', id: 'group', layoutDirection: 'vertical' },
+      { op: 'resize_zone', id: 'group', w: 700, h: 450, selected: ['a', 'b'] },
+    ] });
+    expect(parsed.errors).toEqual([]);
+    const resized = applyOps(updated.ir, parsed.ops);
+    expect(resized.ir.zones[0].layoutDirection).toBe('vertical');
+    expect(resized.ir.nodes.map(n => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }))).toEqual([
+      { id: 'a', x: 96, y: 112, w: 100, h: 60 },
+      { id: 'b', x: 96, y: 188, w: 120, h: 80 },
+    ]);
+    const inverse = invertOps(updated.ir, resized.applied);
+    expect(applyOps(resized.ir, inverse).ir).toEqual(updated.ir);
+  });
+
+  it('rejects invalid directions and selected id lists', () => {
+    expect(validatePatch({ ops: [{ op: 'update_zone', id: 'group', layoutDirection: 'diagonal' }] }).errors).toHaveLength(1);
+    expect(validatePatch({ ops: [{ op: 'resize_zone', id: 'group', w: 700, h: 450, selected: ['bad id'] }] }).errors).toHaveLength(1);
+  });
+
+  it('repositions only selected direct children without scaling or moving nested zones and unselected children', () => {
+    const before = diagram([
+      node('a', 120, 140, 100, 60, 'group'),
+      node('b', 300, 240, 120, 80, 'group'),
+      node('other', 420, 340, 60, 40, 'group'),
+      node('nested', 160, 300, 80, 40, 'child'),
+    ], [zone('group', 80, 80, 600, 448), zone('child', 140, 280, 200, 140, 'group')]);
+    before.zones[0].layoutDirection = 'horizontal';
+    const preview = repositionSelectedChildren(before, 'group', ['a', 'b']);
+    expect(preview.nodes.find(n => n.id === 'a')).toMatchObject({ x: 96, y: 112, w: 100, h: 60 });
+    expect(preview.nodes.find(n => n.id === 'b')).toMatchObject({ x: 212, y: 112, w: 120, h: 80 });
+    expect(preview.nodes.find(n => n.id === 'other')).toEqual(before.nodes[2]);
+    expect(preview.nodes.find(n => n.id === 'nested')).toEqual(before.nodes[3]);
+    expect(preview.zones).toEqual(before.zones);
+    const op = { op: 'resize_zone', id: 'group', x: 80, y: 80, w: 700, h: 500, selected: ['a', 'b'] } as const;
+    const result = applyOps(before, [op]);
+    expect(result.ir.nodes).toEqual(preview.nodes);
+    expect(result.ir.zones[0]).toMatchObject({ w: 700, h: 500 });
+    expect(result.ir.zones[1]).toEqual(before.zones[1]);
+    expect(applyOps(result.ir, invertOps(before, result.applied)).ir).toEqual(before);
+  });
+
+  it('returns the same IR for no selection or already arranged selected children', () => {
+    const before = diagram([node('a', 96, 112, 100, 60, 'group')], [{ ...zone('group', 80, 80), layoutDirection: 'horizontal' as const }]);
+    expect(repositionSelectedChildren(before, 'group', [])).toBe(before);
+    expect(repositionSelectedChildren(before, 'group', ['a'])).toEqual(before);
+    const result = applyOps(before, [{ op: 'resize_zone', id: 'group', w: 600, h: 400, selected: ['a'] }]);
+    expect(result.ir.nodes).toEqual(before.nodes);
   });
 });
 

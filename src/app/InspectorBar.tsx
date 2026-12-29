@@ -151,6 +151,13 @@ export function InspectorBar({ ir, selection, onChange, onAddChildZone, onClearS
             <option value="right">right</option>
           </select>
         </label>
+        <label style={labelStyle}>CHILD LAYOUT
+          <select data-testid="zone-layout-direction" style={{ ...inputStyle, marginLeft: 4 }} value={zone.layoutDirection ?? 'vertical'}
+            onChange={e => onChange([{ op: 'update_zone', id: zone.id, layoutDirection: e.target.value as 'horizontal' | 'vertical' }])}>
+            <option value="vertical">vertical</option>
+            <option value="horizontal">horizontal</option>
+          </select>
+        </label>
         <label style={labelStyle}>SHAPE
           <select
             data-testid="zone-shape-select"

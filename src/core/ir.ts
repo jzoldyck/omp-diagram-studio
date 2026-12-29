@@ -17,6 +17,7 @@ export type DetailLevel = 'balanced' | 'faithful' | 'simplified';
 export type NodeRole = 'focal' | 'backend' | 'store' | 'external' | 'input' | 'optional' | 'security';
 export type NodeStatus = 'default' | 'retiring' | 'target' | 'proposed' | 'active';
 export type ZoneStyle = 'default' | 'dashed' | 'tinted' | 'retiring' | 'target' | 'proposed' | 'active';
+export type ZoneLayoutDirection = 'horizontal' | 'vertical';
 export type ZoneCutoutCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 export interface ZoneCutout {
   corner: ZoneCutoutCorner;
@@ -69,6 +70,8 @@ export interface ZoneIR {
   align?: 'left' | 'right';
   /** Optional explicit header title font size in px (8–24). Omit for auto-sizing. */
   fontSize?: number;
+  /** Preferred direction for arranging selected direct children; defaults to vertical. */
+  layoutDirection?: ZoneLayoutDirection;
   /** Optional corner cutout to turn this zone into a seamless L-shaped container (┘ └ ┐ ┌) */
   cutout?: ZoneCutout | null;
   /** Optional explicit closed orthogonal polygon vertices (for arbitrary rectilinear shapes) */
@@ -552,17 +555,17 @@ export function budgetWarnings(ir: DiagramIR): string[] {
 // ---------- graph ops (human + AI share these) ----------
 export type GraphOp =
   | { op: 'add_node'; id: string; label: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number; x?: number; y?: number; w?: number; h?: number; zone?: string | null }
-  | { op: 'update_node'; id: string; label?: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number | null; w?: number; h?: number; zone?: string | null }
+  | { op: 'update_node'; id: string; label?: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number | null; x?: number; y?: number; w?: number; h?: number; zone?: string | null; pinned?: boolean }
   | { op: 'move_node'; id: string; x: number; y: number; snap?: boolean }
   | { op: 'resize_node'; id: string; w: number; h: number; x?: number; y?: number }
   | { op: 'remove_node'; id: string }
   | { op: 'add_edge'; id: string; source: string; target: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
   | { op: 'update_edge'; id: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
   | { op: 'remove_edge'; id: string }
-  | { op: 'add_zone'; id: string; label: string; x: number; y: number; w: number; h: number; parent?: string | null; meta?: string; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; fontSize?: number; cutout?: ZoneCutout | null; points?: [number, number][] | null }
-  | { op: 'update_zone'; id: string; label?: string; meta?: string; parent?: string | null; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; fontSize?: number | null; cutout?: ZoneCutout | null; points?: [number, number][] | null; x?: number; y?: number; w?: number; h?: number }
+  | { op: 'add_zone'; id: string; label: string; x: number; y: number; w: number; h: number; parent?: string | null; meta?: string; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; fontSize?: number; layoutDirection?: ZoneLayoutDirection; cutout?: ZoneCutout | null; points?: [number, number][] | null }
+  | { op: 'update_zone'; id: string; label?: string; meta?: string; parent?: string | null; icon?: string; style?: ZoneStyle; align?: 'left' | 'right'; fontSize?: number | null; layoutDirection?: ZoneLayoutDirection | null; cutout?: ZoneCutout | null; points?: [number, number][] | null; x?: number; y?: number; w?: number; h?: number }
   | { op: 'move_zone'; id: string; dx: number; dy: number }
-  | { op: 'resize_zone'; id: string; w: number; h: number; x?: number; y?: number }
+  | { op: 'resize_zone'; id: string; w: number; h: number; x?: number; y?: number; selected?: string[] }
   | { op: 'remove_zone'; id: string }
   | { op: 'update_meta'; title?: string; subtitle?: string; detail?: DetailLevel; legend?: boolean; type?: DiagramType; series?: ChartSeries[] }
   | { op: 'add_matrix_role'; entity: MatrixEntity }
@@ -700,6 +703,9 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.w !== undefined) n.w = Math.max(MIN_NODE_W, snap4(op.w));
           if (op.h !== undefined) n.h = Math.max(MIN_NODE_H, snap4(op.h));
           if (op.zone !== undefined) n.zone = op.zone;
+          if (op.x !== undefined) n.x = snap4(op.x);
+          if (op.y !== undefined) n.y = snap4(op.y);
+          if (op.pinned !== undefined) n.pinned = op.pinned;
           break;
         }
         case 'move_node': {
@@ -774,6 +780,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
             style: op.style && op.style !== 'default' ? op.style : undefined,
             align: op.align,
             fontSize: clampFontSize(op.fontSize),
+            layoutDirection: op.layoutDirection ?? undefined,
             cutout,
             points,
             x: snap4(op.x), y: snap4(op.y),
@@ -790,6 +797,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.style !== undefined) z.style = op.style === 'default' ? undefined : op.style;
           if (op.align !== undefined) z.align = op.align;
           if (op.fontSize !== undefined) z.fontSize = clampFontSize(op.fontSize);
+          if (op.layoutDirection !== undefined) z.layoutDirection = op.layoutDirection ?? undefined;
           if (op.parent !== undefined) {
             if (op.parent === z.id) throw new Error('zone cannot parent itself');
             if (op.parent && descendantZoneIds(cur.zones, z.id).has(op.parent)) throw new Error('cyclic zone parent');
@@ -802,8 +810,6 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.cutout !== undefined) {
             z.cutout = op.cutout ? (clampCutout(z.w, z.h, op.cutout) ?? undefined) : undefined;
             if (z.cutout) z.points = undefined;
-          } else if (z.cutout) {
-            z.cutout = clampCutout(z.w, z.h, z.cutout) ?? undefined;
           }
           if (op.points !== undefined) {
             z.points = op.points && op.points.length >= 4
@@ -849,6 +855,22 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
               snap4(z.x + (px - oldX) * sx),
               snap4(z.y + (py - oldY) * sy),
             ]);
+          }
+          const selected = new Set(op.selected ?? []);
+          if (selected.size) {
+            const horizontal = z.layoutDirection === 'horizontal';
+            const children = cur.nodes
+              .filter(n => n.zone === z.id && selected.has(n.id))
+              .sort((a, b) => horizontal ? a.x - b.x : a.y - b.y);
+            let cursor = horizontal ? z.x + 16 : z.y + 32;
+            for (const child of children) {
+              const x = horizontal ? snap4(cursor) : z.x + 16;
+              const y = horizontal ? z.y + 32 : snap4(cursor);
+              if (x !== child.x || y !== child.y) child.pinned = true;
+              child.x = x;
+              child.y = y;
+              cursor += (horizontal ? child.w : child.h) + 16;
+            }
           }
           break;
         }
@@ -990,7 +1012,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         const z = before.zones.find(z => z.id === op.id);
         if (z) inv.push({
           op: 'add_zone', id: z.id, label: z.label, meta: z.meta, parent: z.parent,
-          icon: z.icon, style: z.style, align: z.align, fontSize: z.fontSize, cutout: z.cutout, points: z.points,
+          icon: z.icon, style: z.style, align: z.align, fontSize: z.fontSize, layoutDirection: z.layoutDirection, cutout: z.cutout, points: z.points,
           x: z.x, y: z.y, w: z.w, h: z.h,
         });
         curEdges(before, op.id).forEach(e => inv.push({
@@ -1002,7 +1024,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
       }
       case 'move_node': {
         const n = before.nodes.find(n => n.id === op.id);
-        if (n) inv.push({ op: 'move_node', id: op.id, x: n.x, y: n.y });
+        if (n) inv.push({ op: 'update_node', id: op.id, x: n.x, y: n.y, pinned: n.pinned });
         break;
       }
       case 'resize_node': {
@@ -1032,7 +1054,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         if (z) inv.push({
           op: 'update_zone', id: op.id, label: z.label, meta: z.meta ?? '',
           parent: z.parent ?? null, icon: z.icon ?? '', style: z.style ?? 'default',
-          align: z.align, fontSize: z.fontSize ?? null, cutout: z.cutout ?? null, points: z.points ?? null,
+          align: z.align, fontSize: z.fontSize ?? null, layoutDirection: z.layoutDirection ?? null, cutout: z.cutout ?? null, points: z.points ?? null,
           x: z.x, y: z.y, w: z.w, h: z.h,
         });
         break;
@@ -1043,7 +1065,13 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
       }
       case 'resize_zone': {
         const z = before.zones.find(z => z.id === op.id);
-        if (z) inv.push({ op: 'resize_zone', id: op.id, x: z.x, y: z.y, w: z.w, h: z.h });
+        if (z) {
+          inv.push({ op: 'update_zone', id: op.id, x: z.x, y: z.y, w: z.w, h: z.h });
+          for (const id of op.selected ?? []) {
+            const child = before.nodes.find(n => n.id === id && n.zone === op.id);
+            if (child) inv.push({ op: 'update_node', id, x: child.x, y: child.y, pinned: child.pinned });
+          }
+        }
         break;
       }
       case 'update_meta': {

@@ -1,5 +1,26 @@
 import type { DiagramIR, GraphOp } from '../core/ir';
 import { MIN_NODE_H, MIN_NODE_W, MIN_ZONE_H, MIN_ZONE_W, computeFitZoneOp, snap4 } from '../core/ir';
+/** Reposition selected direct children without changing their dimensions or nested zones. */
+export function repositionSelectedChildren(ir: DiagramIR, zoneId: string, selectedIds: string[]): DiagramIR {
+  const zone = ir.zones.find(z => z.id === zoneId);
+  if (!zone || !selectedIds.length) return ir;
+  const selected = new Set(selectedIds);
+  const horizontal = zone.layoutDirection === 'horizontal';
+  const children = ir.nodes
+    .filter(n => n.zone === zoneId && selected.has(n.id))
+    .sort((a, b) => horizontal ? a.x - b.x : a.y - b.y);
+  let cursor = horizontal ? zone.x + 16 : zone.y + 32;
+  const positions = new Map(children.map(child => {
+    const x = horizontal ? snap4(cursor) : zone.x + 16;
+    const y = horizontal ? zone.y + 32 : snap4(cursor);
+    cursor += (horizontal ? child.w : child.h) + 16;
+    return [child.id, { x, y }] as const;
+  }));
+  return { ...ir, nodes: ir.nodes.map(n => {
+    const position = positions.get(n.id);
+    return position && (position.x !== n.x || position.y !== n.y) ? { ...n, ...position, pinned: true } : n;
+  }) };
+}
 
 export type AlignmentMode = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom';
 export interface SelectionEntity {

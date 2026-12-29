@@ -1,6 +1,6 @@
 /** OMP bridge (Prototype B core): schema-validated graph patches from omp, with fixture/replay mode. */
 
-import type { DiagramIR, GraphOp, NodeRole, NodeStatus, ZoneStyle, ZoneCutout, ZoneCutoutCorner, EdgeStyle, Dir, DetailLevel, MatrixCell, MatrixEntity, MatrixLevel } from './ir';
+import type { DiagramIR, GraphOp, NodeRole, NodeStatus, ZoneStyle, ZoneLayoutDirection, ZoneCutout, ZoneCutoutCorner, EdgeStyle, Dir, DetailLevel, MatrixCell, MatrixEntity, MatrixLevel } from './ir';
 import { budgetLimits, DIAGRAM_TYPES, type ChartSeries, type DiagramType } from './ir';
 
 export interface OmpRequest {
@@ -155,6 +155,9 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
           if (op.w !== undefined) u.w = num('w');
           if (op.h !== undefined) u.h = num('h');
           if (op.zone !== undefined) u.zone = op.zone === null ? null : str('zone', 40);
+          if (op.x !== undefined) u.x = num('x');
+          if (op.y !== undefined) u.y = num('y');
+          if (op.pinned !== undefined) u.pinned = bool('pinned');
           ops.push(u as GraphOp);
           break;
         }
@@ -230,6 +233,8 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
           }
           const zStyle = str('style', 16);
           const align = str('align', 10);
+          const layoutDirection = str('layoutDirection', 16);
+          if (layoutDirection !== undefined && layoutDirection !== 'horizontal' && layoutDirection !== 'vertical') errors.push(`bad zone layout direction ${layoutDirection}`);
           ops.push({
             op: 'add_zone', id, label, x, y, w, h,
             parent: op.parent === null ? null : (str('parent', 40) ?? undefined),
@@ -238,6 +243,7 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
             style: zStyle && ZONE_STYLES.includes(zStyle) ? zStyle as ZoneStyle : undefined,
             align: align === 'left' || align === 'right' ? align : undefined,
             fontSize: num('fontSize'),
+            layoutDirection: layoutDirection as ZoneLayoutDirection | undefined,
             cutout: parseCutout(op.cutout, errors),
             points: parsePoints(op.points, errors),
           });
@@ -248,6 +254,7 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
           if (!id) throw new Error('update_zone needs id');
           const zStyle = str('style', 16);
           const align = str('align', 10);
+          const layoutDirection = str('layoutDirection', 16);
           const u: Record<string, unknown> = { op: 'update_zone', id };
           if (op.label !== undefined) u.label = str('label', 60);
           if (op.meta !== undefined) u.meta = str('meta', 40);
@@ -258,6 +265,9 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
             else u.style = zStyle;
           }
           if (align === 'left' || align === 'right') u.align = align;
+          if (layoutDirection === 'horizontal' || layoutDirection === 'vertical') u.layoutDirection = layoutDirection;
+          else if (op.layoutDirection === null) u.layoutDirection = null;
+          else if (layoutDirection !== undefined) errors.push(`bad zone layout direction ${layoutDirection}`);
           if (op.fontSize !== undefined) u.fontSize = op.fontSize === null ? null : num('fontSize');
           if (op.cutout !== undefined) u.cutout = parseCutout(op.cutout, errors);
           if (op.points !== undefined) u.points = parsePoints(op.points, errors);
@@ -279,7 +289,10 @@ export function validatePatch(obj: unknown): { ops: GraphOp[]; notes?: string; e
           const id = str('id', 40);
           const w = num('w'), h = num('h');
           if (!id || w === undefined || h === undefined) throw new Error('resize_zone needs id/w/h');
-          ops.push({ op: 'resize_zone', id, w, h, x: num('x'), y: num('y') });
+          if (op.selected !== undefined && (!Array.isArray(op.selected) || op.selected.length > 64 || !op.selected.every(id => typeof id === 'string' && ID_RE.test(id)))) {
+            throw new Error('resize_zone.selected must be an array of valid child ids');
+          }
+          ops.push({ op: 'resize_zone', id, w, h, x: num('x'), y: num('y'), selected: op.selected as string[] | undefined });
           break;
         }
         case 'remove_zone': {

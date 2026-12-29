@@ -11,6 +11,7 @@ import {
   zonePolygonPoints, roundedPolygonPath, zoneHeaderRect, zoneElbowPoint, pointInPolygon, clampCutout,
   textWidthBudget, computeNodeTypography, computeZoneTypography, measureNodeFit,
 } from '../core/ir';
+import { repositionSelectedChildren } from './selection-layout';
 export { textWidthBudget };
 import { routeAll, pathWithHops, computeAttachPoints } from '../core/router';
 import {
@@ -139,6 +140,12 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
     ? selection.filter(selectedId => selectedId !== id)
     : [...selection, id];
   const [drag, setDrag] = useState<DragState | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const updateDrag = useCallback((next: DragState | null | ((current: DragState | null) => DragState | null)) => {
+    const value = typeof next === 'function' ? next(dragRef.current) : next;
+    dragRef.current = value;
+    setDrag(value);
+  }, []);
   const [conn, setConn] = useState<ConnState | null>(null);
   const [view, setView] = useState({ x: 0, y: 0, z: 1 });
   const [gridSize, setGridSize] = useState<GridSize>(DEFAULT_GRID);
@@ -246,7 +253,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
         gridSize, altBypass: Boolean(drag.altKey),
       });
       return {
-        liveIR: {
+        liveIR: repositionSelectedChildren({
           ...ir,
           zones: ir.zones.map(z => z.id === drag.id
             ? {
@@ -255,7 +262,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
                 cutout: z.cutout ? (clampCutout(next.w, next.h, z.cutout) ?? undefined) : undefined,
               }
             : z),
-        },
+        }, drag.id, selection),
         guides: next.guides,
       };
     }
@@ -275,7 +282,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
       };
     }
     return { liveIR: ir, guides: [] };
-  }, [ir, drag, gridSize]);
+  }, [ir, drag, gridSize, selection]);
 
   const { routes } = useMemo(() => routeAll(liveIR), [liveIR]);
   const attach = useMemo(() => computeAttachPoints(liveIR), [liveIR]);
@@ -294,7 +301,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const p = toCanvas(e.clientX, e.clientY);
-    setDrag({ kind: 'node', id: node.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: node.x, origY: node.y, origW: node.w, origH: node.h, moved: false });
+    updateDrag({ kind: 'node', id: node.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: node.x, origY: node.y, origW: node.w, origH: node.h, moved: false });
     if (e.shiftKey || e.metaKey || e.ctrlKey) onSelect(toggleSelection(node.id));
     else onSelect([node.id]);
   }, [conn, handActive, toCanvas, onSelect, selected, selection]);
@@ -304,17 +311,17 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const p = toCanvas(e.clientX, e.clientY);
-    setDrag({ kind: 'zone', id: zone.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: zone.x, origY: zone.y, origW: zone.w, origH: zone.h, moved: false });
+    updateDrag({ kind: 'zone', id: zone.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: zone.x, origY: zone.y, origW: zone.w, origH: zone.h, moved: false });
     if (e.shiftKey || e.metaKey || e.ctrlKey) onSelect(toggleSelection(zone.id));
     else onSelect([zone.id]);
   }, [conn, handActive, toCanvas, onSelect, selected, selection]);
 
   const startResize = useCallback((e: React.PointerEvent, kind: 'resize-node' | 'resize-zone', id: string, x: number, y: number, w: number, h: number, handle: ResizeHandle = 'se') => {
     e.stopPropagation();
-    (e.target as Element).setPointerCapture?.(e.pointerId);
+    svgRef.current?.setPointerCapture?.(e.pointerId);
     const p = toCanvas(e.clientX, e.clientY);
-    setDrag({ kind, id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: x, origY: y, origW: w, origH: h, handle, moved: false });
-  }, [toCanvas]);
+    updateDrag({ kind, id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: x, origY: y, origW: w, origH: h, handle, moved: false });
+  }, [toCanvas, selection, updateDrag]);
 
   const startElbowDrag = useCallback((e: React.PointerEvent, zone: ZoneIR) => {
     const c = clampCutout(zone.w, zone.h, zone.cutout);
@@ -322,8 +329,8 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const p = toCanvas(e.clientX, e.clientY);
-    setDrag({ kind: 'zone-elbow', id: zone.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: zone.x, origY: zone.y, origW: c.w, origH: c.h, elbowCorner: c.corner, moved: false });
-  }, [toCanvas]);
+    updateDrag({ kind: 'zone-elbow', id: zone.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: zone.x, origY: zone.y, origW: c.w, origH: c.h, elbowCorner: c.corner, moved: false });
+  }, [toCanvas, updateDrag]);
 
   const onPointerMove = useCallback((e: React.PointerEvent) => {
     // 2-finger pinch-zoom + pan for touch screens (iPhone/iPad)
@@ -359,17 +366,18 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
       }
       return;
     }
-    if (drag) {
+    const current = dragRef.current;
+    if (current) {
       const p = toCanvas(e.clientX, e.clientY);
-      const moved = drag.moved || Math.hypot(p.x - drag.startX, p.y - drag.startY) > 2;
-      setDrag({ ...drag, curX: p.x, curY: p.y, altKey: e.altKey, moved });
+      updateDrag(previous => previous ? { ...previous, curX: p.x, curY: p.y, altKey: e.altKey, moved: previous.moved || Math.hypot(p.x - previous.startX, p.y - previous.startY) > 2 } : previous);
     } else if (conn) {
       const p = toCanvas(e.clientX, e.clientY);
       setConn({ ...conn, x: p.x, y: p.y });
     }
-  }, [drag, conn, toCanvas]);
+  }, [conn, toCanvas, updateDrag]);
 
   const endDrag = useCallback(() => {
+    const drag = dragRef.current;
     if (drag && drag.moved) {
       const dx = drag.curX - drag.startX;
       const dy = drag.curY - drag.startY;
@@ -411,7 +419,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
           dx, dy, handle: drag.handle ?? 'se', minW: MIN_ZONE_W, minH: MIN_ZONE_H,
           gridSize, altBypass: Boolean(drag.altKey),
         });
-        onChange([{ op: 'resize_zone', id: drag.id, x: next.x, y: next.y, w: next.w, h: next.h }]);
+        onChange([{ op: 'resize_zone', id: drag.id, x: next.x, y: next.y, w: next.w, h: next.h, selected: selection }]);
       } else if (drag.kind === 'zone-elbow' && drag.elbowCorner) {
         const z = ir.zones.find(item => item.id === drag.id);
         if (z) {
@@ -424,8 +432,8 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
         }
       }
     }
-    setDrag(null);
-  }, [drag, ir, gridSize, onChange]);
+    updateDrag(null);
+  }, [ir, gridSize, onChange, selection, updateDrag]);
 
   const hitNode = useCallback((x: number, y: number): NodeIR | null => {
     for (let i = ir.nodes.length - 1; i >= 0; i--) {
@@ -479,6 +487,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
   }, [conn, finishConn, endDrag, handActive, onSelect]);
 
   const onCanvasDown = useCallback((e: React.PointerEvent) => {
+    if ((e.target as Element).closest('[data-testid^="resize-"]')) return;
     if (!(e.shiftKey || e.metaKey || e.ctrlKey)) onSelect([]);
     if (e.pointerType === 'touch') {
       touchPtsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -491,7 +500,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
           viewX: view.x, viewY: view.y, viewZ: view.z,
         };
         panRef.current = null;
-        setDrag(null);
+        updateDrag(null);
         setIsPanning(true);
         return;
       }
@@ -525,7 +534,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
         fromEmpty: true, moved: false,
       };
     }
-  }, [hitNode, handActive, onSelect, toCanvas, view.x, view.y, view.z]);
+  }, [hitNode, handActive, onSelect, toCanvas, view.x, view.y, view.z, selection, updateDrag]);
 
   // ---- inline rename editor (nodes, zones, edges) ----
   const openRenameFor = useCallback((id: string) => {

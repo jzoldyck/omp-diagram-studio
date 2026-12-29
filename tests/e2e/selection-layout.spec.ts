@@ -8,10 +8,15 @@ const fixture = () => ({
   version: 1,
   type: 'architecture',
   meta: { title: 'Selection layout', theme: 'light', skin: 'default', detail: 'balanced' },
-  zones: [{ id: 'group', label: 'Group', x: 80, y: 80, w: 600, h: 450 }],
+  zones: [
+    { id: 'group', label: 'Group', x: 80, y: 80, w: 600, h: 448 },
+    { id: 'nested', label: 'Nested', parent: 'group', x: 400, y: 280, w: 200, h: 140 },
+  ],
   nodes: [
-    { id: 'a', label: 'A', role: 'backend', x: 120, y: 150, w: 100, h: 60, pinned: false, zone: 'group' },
-    { id: 'b', label: 'B', role: 'backend', x: 300, y: 250, w: 180, h: 100, pinned: false, zone: 'group' },
+    { id: 'a', label: 'A', role: 'backend', x: 120, y: 152, w: 100, h: 60, pinned: false, zone: 'group' },
+    { id: 'b', label: 'B', role: 'backend', x: 300, y: 252, w: 180, h: 100, pinned: false, zone: 'group' },
+    { id: 'other', label: 'Other', role: 'store', x: 440, y: 352, w: 80, h: 40, pinned: false, zone: 'group' },
+    { id: 'nested-node', label: 'Nested node', role: 'backend', x: 420, y: 320, w: 80, h: 40, pinned: false, zone: 'nested' },
     { id: 'c', label: 'C', role: 'store', x: 450, y: 350, w: 80, h: 40, pinned: false, zone: null },
   ],
   edges: [],
@@ -36,9 +41,11 @@ async function main() {
     return value;
   };
   const select = async (id: string, additive = false) => {
-    const b = await box(id);
+    const target = id === 'group' ? page.getByTestId(`zone-${id}`).locator('rect').nth(1) : page.getByTestId(`node-${id}`);
+    const b = await target.boundingBox();
+    assert(b, `missing selectable element ${id}`);
     if (additive) await page.keyboard.down('Shift');
-    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.move(b.x + b.width / 2, b.y + Math.min(12, b.height / 2));
     await page.mouse.down();
     await page.mouse.up();
     if (additive) await page.keyboard.up('Shift');
@@ -110,6 +117,53 @@ async function main() {
   await click('undo-btn');
   assert.deepEqual(await currentIr(), fixture(), 'no-op alignment creates no history');
   await page.screenshot({ path: 'screenshots/selection-align-undo-redo.png' });
+
+  await load();
+  await select('group');
+  await page.getByTestId('zone-layout-direction').selectOption('horizontal');
+  await page.waitForTimeout(600);
+  const directional = await currentIr();
+  assert.equal(directional.zones.find(z => z.id === 'group').layoutDirection, 'horizontal');
+  assert.deepEqual(directional.nodes, fixture().nodes, 'direction change does not rotate or move boxes');
+  await click('undo-btn');
+  assert.deepEqual(await currentIr(), fixture(), 'direction undo restores exact IR');
+  await click('redo-btn');
+  assert.deepEqual(await currentIr(), directional, 'direction redo restores exact IR');
+
+  await select('group');
+  await select('a', true);
+  await select('b', true);
+  assert(await page.getByTestId('multi-selection-bar').isVisible(), 'multi-selection active before resize');
+  assert(await page.getByTestId('resize-group').isVisible(), 'zone resize handles visible');
+  const beforeResize = await currentIr();
+  const handle = await page.getByTestId('resize-group').boundingBox();
+  assert(handle, 'zone resize handle exists');
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2 + 80, handle.y + handle.height / 2 + 40, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(600);
+  const resized = await currentIr();
+  assert.notDeepEqual(resized, beforeResize, 'zone resize changes IR');
+  assert.equal(resized.zones.find(z => z.id === 'group').layoutDirection, 'horizontal');
+  assert.deepEqual(resized.zones.find(z => z.id === 'nested'), beforeResize.zones.find(z => z.id === 'nested'), 'nested zone stays unchanged');
+  assert.deepEqual(resized.nodes.find(n => n.id === 'other'), beforeResize.nodes.find(n => n.id === 'other'), 'unselected child stays unchanged');
+  assert.deepEqual(resized.nodes.find(n => n.id === 'nested-node'), beforeResize.nodes.find(n => n.id === 'nested-node'), 'nested child stays unchanged');
+  for (const id of ['a', 'b']) {
+    const before = beforeResize.nodes.find(n => n.id === id);
+    const after = resized.nodes.find(n => n.id === id);
+    assert.equal(after.w, before.w, `${id} width preserved`);
+    assert.equal(after.h, before.h, `${id} height preserved`);
+    assert.equal(after.x, 96 + (id === 'b' ? 116 : 0), `${id} horizontal position`);
+    assert.equal(after.y, 112, `${id} horizontal row`);
+    assert.equal(await page.getByTestId(`node-${id}`).locator('g').first().getAttribute('transform'), null, `${id} is not physically rotated`);
+  }
+  assert(await page.getByTestId('multi-selection-bar').isVisible(), 'selection preserved after resize');
+  await click('undo-btn');
+  assert.deepEqual(await currentIr(), beforeResize, 'resize undo restores exact IR');
+  await click('redo-btn');
+  assert.deepEqual(await currentIr(), resized, 'resize redo restores exact IR');
+  await page.screenshot({ path: 'screenshots/selection-zone-direction-resize.png' });
 
   assert.deepEqual(errors, [], `browser errors: ${errors.join('\n')}`);
   await browser.close();
