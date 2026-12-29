@@ -5,7 +5,7 @@
 import type { DiagramIR, GraphOp, NodeIR, ZoneIR } from './ir';
 import {
   snap4, clampCutout, descendantZoneIds, isNodeInZone,
-  pointInPolygon, zoneHeaderRect, zonePolygonPoints,
+  pointInPolygon, polygonArea, zoneHeaderRect, zonePolygonPoints,
 } from './ir';
 
 export type GridSize = 4 | 8 | 16;
@@ -240,13 +240,50 @@ export function computeSnapResize(params: {
   return { x, y, w, h, guides };
 }
 
+/** Snap a dragged polygon vertex to the 4px grid with magnetic axis alignment to sibling vertices. */
+export function snapPolygonVertex(
+  pts: [number, number][],
+  vertexIndex: number,
+  rawX: number,
+  rawY: number,
+  altBypass = false,
+  threshold = 6,
+): SnapMoveResult {
+  if (altBypass) return { x: snap4(rawX), y: snap4(rawY), guides: [] };
+  let bestXDist = threshold + 0.001;
+  let bestXPt: [number, number] | null = null;
+  let bestYDist = threshold + 0.001;
+  let bestYPt: [number, number] | null = null;
+
+  for (let i = 0; i < pts.length; i++) {
+    if (i === vertexIndex) continue;
+    const p = pts[i];
+    const dx = Math.abs(rawX - p[0]);
+    if (dx < bestXDist) { bestXDist = dx; bestXPt = p; }
+    const dy = Math.abs(rawY - p[1]);
+    if (dy < bestYDist) { bestYDist = dy; bestYPt = p; }
+  }
+
+  const x = bestXPt ? snap4(bestXPt[0]) : snap4(rawX);
+  const y = bestYPt ? snap4(bestYPt[1]) : snap4(rawY);
+  const guides: SnapGuide[] = [];
+  if (bestXPt) {
+    guides.push({ axis: 'x', pos: x, from: Math.min(y, bestXPt[1]) - 12, to: Math.max(y, bestXPt[1]) + 12 });
+  }
+  if (bestYPt) {
+    guides.push({ axis: 'y', pos: y, from: Math.min(x, bestYPt[0]) - 12, to: Math.max(x, bestYPt[0]) + 12 });
+  }
+  return { x, y, guides };
+}
+
 /** Find the tightest (smallest-area) zone whose polygon contains point (cx, cy). */
 export function findEnclosingZone(ir: DiagramIR, cx: number, cy: number): ZoneIR | null {
   let best: ZoneIR | null = null;
   let bestArea = Infinity;
   for (const z of ir.zones ?? []) {
-    if (pointInPolygon(cx, cy, zonePolygonPoints(z))) {
-      const area = z.w * z.h;
+    const poly = zonePolygonPoints(z);
+    if (pointInPolygon(cx, cy, poly)) {
+      const area = polygonArea(poly) || z.w * z.h;
       if (area < bestArea) { bestArea = area; best = z; }
     }
   }

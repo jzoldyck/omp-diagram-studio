@@ -1,7 +1,10 @@
 /** App shell: toolbar + contextual inspector + canvas + HTML ADR round-trip + omp drawer + palette. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DiagramIR, GraphOp, DetailLevel } from '../core/ir';
-import { applyOps, emptyIR, budgetWarnings, budgetLimits, snap4, DIAGRAM_TYPES, type DiagramType } from '../core/ir';
+import {
+  applyOps, emptyIR, budgetWarnings, budgetLimits, snap4, DIAGRAM_TYPES, type DiagramType,
+  zonePolygonPoints, deletePolygonVertex, MIN_ZONE_POLYGON_POINTS,
+} from '../core/ir';
 import { Canvas } from './Canvas';
 import { InspectorBar } from './InspectorBar';
 import { OmpPanel } from './OmpPanel';
@@ -46,6 +49,8 @@ export function App() {
   const saveTimer = useRef<number | undefined>(undefined);
   const saveInFlight = useRef(false);
   const [selection, setSelection] = useState<string[]>([]);
+  const [editingPolygonId, setEditingPolygonId] = useState<string | null>(null);
+  const [selectedVertex, setSelectedVertex] = useState<number | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryEntry[]>([]);
   const [renameTrigger, setRenameTrigger] = useState<{ nodeId: string; nonce: number } | null>(null);
@@ -574,6 +579,61 @@ export function App() {
     setRenameTrigger({ nodeId: selection[0], nonce: renameNonce.current });
   }, [selection]);
 
+  const enterPolygonEdit = useCallback((zoneId: string) => {
+    const z = irRef.current.zones.find(item => item.id === zoneId);
+    if (!z) return;
+    if (!z.points || z.points.length < MIN_ZONE_POLYGON_POINTS) {
+      mutate([{ op: 'update_zone', id: z.id, points: zonePolygonPoints(z) }]);
+    }
+    setSelection([z.id]);
+    setEditingPolygonId(z.id);
+    setSelectedVertex(null);
+  }, [mutate]);
+
+  const exitPolygonEdit = useCallback(() => {
+    setEditingPolygonId(null);
+    setSelectedVertex(null);
+  }, []);
+
+  const deleteSelectedVertex = useCallback((zoneId: string, vertexIndex: number) => {
+    const z = irRef.current.zones.find(item => item.id === zoneId);
+    if (!z?.points) return;
+    if (z.points.length <= MIN_ZONE_POLYGON_POINTS) {
+      setToast(`polygon requires at least ${MIN_ZONE_POLYGON_POINTS} vertices`);
+      return;
+    }
+    const nextPts = deletePolygonVertex(z.points, vertexIndex);
+    if (!nextPts) {
+      setToast('cannot delete vertex: remaining polygon would be invalid');
+      return;
+    }
+    mutate([{ op: 'update_zone', id: z.id, points: nextPts }]);
+    setSelectedVertex(prev => {
+      if (prev === null) return null;
+      if (prev === vertexIndex) return Math.min(vertexIndex, nextPts.length - 1);
+      if (prev > vertexIndex) return prev - 1;
+      return prev;
+    });
+  }, [mutate]);
+
+  useEffect(() => {
+    if (!editingPolygonId) return;
+    if (selection.length !== 1 || selection[0] !== editingPolygonId) {
+      setEditingPolygonId(null);
+      setSelectedVertex(null);
+      return;
+    }
+    const z = ir.zones.find(item => item.id === editingPolygonId);
+    if (!z || !z.points || z.points.length < MIN_ZONE_POLYGON_POINTS) {
+      setEditingPolygonId(null);
+      setSelectedVertex(null);
+      return;
+    }
+    if (selectedVertex !== null && selectedVertex >= z.points.length) {
+      setSelectedVertex(z.points.length - 1);
+    }
+  }, [editingPolygonId, selection, ir.zones, selectedVertex]);
+
   const doAlign = useCallback((mode: Parameters<typeof alignSelection>[2]) => {
     const entities: SelectionEntity[] = [
       ...irRef.current.nodes.map(n => ({ id: n.id, kind: 'node' as const, x: n.x, y: n.y, w: n.w, h: n.h })),
@@ -629,11 +689,15 @@ export function App() {
       if (mod && e.key === 'e') { e.preventDefault(); doExport('html'); return; }
       if (e.key === 't' && !mod) { doTidy(); return; }
       if (e.key === 'f' && !mod) { doFit(); return; }
-      if (e.key === 'Escape') { setPaletteOpen(false); setShowOmp(false); setFileMenuOpen(false); setHelpOpen(false); setSelection([]); return; }
+      if (e.key === 'Escape') {
+        if (editingPolygonId) { exitPolygonEdit(); return; }
+        setPaletteOpen(false); setShowOmp(false); setFileMenuOpen(false); setHelpOpen(false); setSelection([]);
+        return;
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, doExport, doTidy, doFit, linkedHtml, saveBackHtml, openOmp, REDRAW_PROMPT]);
+  }, [undo, redo, doExport, doTidy, doFit, linkedHtml, saveBackHtml, openOmp, REDRAW_PROMPT, editingPolygonId, exitPolygonEdit]);
 
   const changeType = useCallback((type: DiagramType) => {
     if (isGraphBackedType(type) && irRef.current.nodes.length === 0 && irRef.current.edges.length === 0 && irRef.current.zones.length === 0) {
@@ -804,8 +868,9 @@ export function App() {
                 ['Del / Backspace', 'delete node + its edges'],
               ]],
               ['ZONE SELECTED', [
-                ['←↑↓→', 'move 4px (children move with it)'],
-                ['Del / Backspace', 'delete zone (nodes inside stay)'],
+                ['←↑↓→', 'move 4px (children move with it; nudges selected vertex in shape edit)'],
+                ['Del / Backspace', 'delete zone (or delete selected vertex in shape edit)'],
+                ['EDIT SHAPE', 'toggle custom polygon mode (+ on edge adds vertex; right-click/Alt+click deletes)'],
               ]],
               ['EDGE SELECTED', [
                 ['Del / Backspace', 'delete edge'],
@@ -891,6 +956,11 @@ export function App() {
         onChange={mutate}
         onAddChildZone={pid => addZone(pid)}
         onClearSelection={() => setSelection([])}
+        editingPolygonId={editingPolygonId}
+        selectedVertex={selectedVertex}
+        onEnterPolygonEdit={enterPolygonEdit}
+        onExitPolygonEdit={exitPolygonEdit}
+        onDeleteVertex={deleteSelectedVertex}
         theme={theme}
       />}
 
@@ -905,7 +975,9 @@ export function App() {
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
         {isChartType(ir.type) ? <ChartPreview ir={ir} /> : !editableCanvas && isGraphBackedType(ir.type) ? <TypePreview ir={ir} /> : (
           <Canvas ir={ir} slug={linkedHtml?.diagramId ?? 'canvas'} onChange={mutate} selection={selection} onSelect={setSelection} theme={theme}
-            renameTrigger={renameTrigger} onRenameDone={() => setRenameTrigger(null)} highlight={highlight} />
+            renameTrigger={renameTrigger} onRenameDone={() => setRenameTrigger(null)} highlight={highlight}
+            editingPolygonId={editingPolygonId} selectedVertex={selectedVertex}
+            onSelectVertex={setSelectedVertex} onDeleteVertex={deleteSelectedVertex} onPolygonError={setToast} />
         )}
         {showOmp && (
           <OmpPanel

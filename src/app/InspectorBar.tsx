@@ -4,7 +4,10 @@
  * sublabels, icons, dimensions, nested zones, bidirectional edges, and port directions.
  */
 import type { DiagramIR, GraphOp, NodeRole, NodeStatus, ZoneStyle, ZoneCutoutCorner, EdgeStyle, Dir } from '../core/ir';
-import { snap4, measureNodeFit, computeFillZoneOp, computeFitZoneOp, MIN_NODE_W, MIN_NODE_H, MIN_ZONE_W, MIN_ZONE_H } from '../core/ir';
+import {
+  snap4, measureNodeFit, computeFillZoneOp, computeFitZoneOp, zonePolygonPoints,
+  MIN_NODE_W, MIN_NODE_H, MIN_ZONE_W, MIN_ZONE_H, MIN_ZONE_POLYGON_POINTS,
+} from '../core/ir';
 import { ICON_NAMES } from '../core/icons';
 
 const FONT_SIZES = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24];
@@ -15,6 +18,11 @@ interface InspectorBarProps {
   onChange: (ops: GraphOp[]) => void;
   onAddChildZone: (parentId: string) => void;
   onClearSelection: () => void;
+  editingPolygonId?: string | null;
+  selectedVertex?: number | null;
+  onEnterPolygonEdit?: (zoneId: string) => void;
+  onExitPolygonEdit?: () => void;
+  onDeleteVertex?: (zoneId: string, vertexIndex: number) => void;
   theme: 'light' | 'dark';
 }
 
@@ -24,7 +32,11 @@ const ZONE_STYLES: ZoneStyle[] = ['default', 'dashed', 'tinted', 'active', 'targ
 const EDGE_STYLES: EdgeStyle[] = ['default', 'accent', 'link', 'dashed'];
 const DIRS: Dir[] = ['auto', 'left', 'right', 'top', 'bottom'];
 
-export function InspectorBar({ ir, selection, onChange, onAddChildZone, onClearSelection, theme }: InspectorBarProps) {
+export function InspectorBar({
+  ir, selection, onChange, onAddChildZone, onClearSelection,
+  editingPolygonId, selectedVertex, onEnterPolygonEdit, onExitPolygonEdit, onDeleteVertex,
+  theme,
+}: InspectorBarProps) {
   if (!selection) return null;
   const node = ir.nodes.find(n => n.id === selection);
   const zone = !node ? ir.zones.find(z => z.id === selection) : undefined;
@@ -117,6 +129,18 @@ export function InspectorBar({ ir, selection, onChange, onAddChildZone, onClearS
   }
 
   if (zone) {
+    const hasCustomPoly = Boolean(zone.points && zone.points.length >= MIN_ZONE_POLYGON_POINTS);
+    const isEditingPolygon = editingPolygonId === zone.id && hasCustomPoly;
+    const accent = dark ? '#f08a59' : '#eb6c36';
+    const canDeleteVertex = Boolean(
+      isEditingPolygon &&
+      zone.points &&
+      zone.points.length > MIN_ZONE_POLYGON_POINTS &&
+      selectedVertex !== null &&
+      selectedVertex !== undefined &&
+      selectedVertex >= 0 &&
+      selectedVertex < zone.points.length,
+    );
     return (
       <div data-testid="inspector-bar" style={{
         display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8,
@@ -162,15 +186,20 @@ export function InspectorBar({ ir, selection, onChange, onAddChildZone, onClearS
           <select
             data-testid="zone-shape-select"
             style={{ ...inputStyle, marginLeft: 4 }}
-            value={zone.cutout ? zone.cutout.corner : (zone.points ? 'polygon' : 'rect')}
+            value={zone.cutout ? zone.cutout.corner : (hasCustomPoly ? 'polygon' : 'rect')}
             onChange={e => {
               const v = e.target.value;
               if (v === 'rect') {
+                onExitPolygonEdit?.();
                 onChange([{ op: 'update_zone', id: zone.id, cutout: null, points: null }]);
-              } else if (v !== 'polygon') {
+              } else if (v === 'polygon') {
+                if (onEnterPolygonEdit) onEnterPolygonEdit(zone.id);
+                else onChange([{ op: 'update_zone', id: zone.id, points: zonePolygonPoints(zone) }]);
+              } else {
+                onExitPolygonEdit?.();
                 const cw = zone.cutout?.w ?? Math.max(48, snap4(zone.w * 0.45));
                 const ch = zone.cutout?.h ?? Math.max(48, snap4(zone.h * 0.65));
-                onChange([{ op: 'update_zone', id: zone.id, cutout: { corner: v as ZoneCutoutCorner, w: cw, h: ch } }]);
+                onChange([{ op: 'update_zone', id: zone.id, points: null, cutout: { corner: v as ZoneCutoutCorner, w: cw, h: ch } }]);
               }
             }}
           >
@@ -179,9 +208,52 @@ export function InspectorBar({ ir, selection, onChange, onAddChildZone, onClearS
             <option value="top-right">L-shape └ (top-right notch)</option>
             <option value="bottom-left">L-shape ┐ (bottom-left notch)</option>
             <option value="bottom-right">L-shape ┌ (bottom-right notch)</option>
-            {zone.points && <option value="polygon">custom polygon</option>}
+            <option value="polygon">custom polygon</option>
           </select>
         </label>
+        <button
+          data-testid="edit-polygon-btn"
+          style={{
+            ...btnStyle,
+            color: isEditingPolygon ? accent : muted,
+            borderColor: isEditingPolygon ? accent : rule,
+          }}
+          title={isEditingPolygon ? 'Finish editing polygon vertices (Esc)' : 'Edit custom polygon vertices on canvas'}
+          onClick={() => {
+            if (isEditingPolygon) onExitPolygonEdit?.();
+            else if (onEnterPolygonEdit) onEnterPolygonEdit(zone.id);
+            else onChange([{ op: 'update_zone', id: zone.id, points: zonePolygonPoints(zone) }]);
+          }}
+        >
+          {isEditingPolygon ? 'DONE EDITING' : 'EDIT SHAPE'}
+        </button>
+        {isEditingPolygon && zone.points && (
+          <>
+            <span data-testid="polygon-vertex-count" style={{ ...labelStyle, color: ink }}>
+              {zone.points.length} PTS
+            </span>
+            {selectedVertex !== null && selectedVertex !== undefined && selectedVertex < zone.points.length && (
+              <button
+                data-testid="delete-vertex-btn"
+                disabled={!canDeleteVertex}
+                style={{
+                  ...btnStyle,
+                  opacity: canDeleteVertex ? 1 : 0.45,
+                  cursor: canDeleteVertex ? 'pointer' : 'not-allowed',
+                }}
+                title={canDeleteVertex ? 'Delete selected vertex (Del / Backspace)' : `At least ${MIN_ZONE_POLYGON_POINTS} vertices required`}
+                onClick={() => {
+                  if (canDeleteVertex) onDeleteVertex?.(zone.id, selectedVertex);
+                }}
+              >
+                DELETE VERTEX
+              </button>
+            )}
+            <span style={{ ...labelStyle, opacity: 0.85 }}>
+              drag vertex · + adds · Del/right-click removes
+            </span>
+          </>
+        )}
         {zone.cutout && (
           <>
             <label style={labelStyle}>NOTCH W

@@ -133,6 +133,7 @@ export const uid = (() => {
 export const DEFAULT_W = 160, DEFAULT_H = 72;
 export const MIN_NODE_W = 64, MIN_NODE_H = 32;
 export const MIN_ZONE_W = 120, MIN_ZONE_H = 28;
+export const MIN_ZONE_POLYGON_POINTS = 4, MAX_ZONE_POLYGON_POINTS = 32;
 export const MIN_FONT_SIZE = 8, MAX_FONT_SIZE = 24;
 export const MAX_ZONES = 32;
 
@@ -314,6 +315,12 @@ export function computeFillZoneOp(ir: DiagramIR, nodeId: string, pad = 16): Grap
     else if (c.corner === 'top-right' && cy < z.y + c.h) right = z.x + z.w - c.w - pad;
     else if (c.corner === 'bottom-left' && cy > z.y + z.h - c.h) left = z.x + c.w + pad;
     else if (c.corner === 'bottom-right' && cy > z.y + z.h - c.h) right = z.x + z.w - c.w - pad;
+  } else if (z.points && z.points.length >= MIN_ZONE_POLYGON_POINTS) {
+    const span = polygonHorizontalSpanAt(z.points, n.y + n.h / 2, n.x + n.w / 2);
+    if (span) {
+      left = span.left + pad;
+      right = span.right - pad;
+    }
   }
   const w = Math.max(MIN_NODE_W, snap4(right - left));
   return { op: 'resize_node', id: n.id, x: snap4(left), y: n.y, w, h: n.h };
@@ -397,9 +404,202 @@ export function clampCutout(w: number, h: number, cutout?: ZoneCutout | null): Z
   };
 }
 
+/** Shoelace polygon area. */
+export function polygonArea(pts: [number, number][]): number {
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % pts.length];
+    sum += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(sum) / 2;
+}
+
+/** Tight axis-aligned bounding box of a polygon. */
+export function polygonBounds(pts: [number, number][]): { x: number; y: number; w: number; h: number } {
+  const xs = pts.map(p => p[0]);
+  const ys = pts.map(p => p[1]);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+function cross2(o: [number, number], a: [number, number], b: [number, number]): number {
+  return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+}
+
+function pointOnSegment(p: [number, number], a: [number, number], b: [number, number]): boolean {
+  return p[0] >= Math.min(a[0], b[0]) && p[0] <= Math.max(a[0], b[0]) &&
+    p[1] >= Math.min(a[1], b[1]) && p[1] <= Math.max(a[1], b[1]);
+}
+
+function segmentsIntersect(a1: [number, number], a2: [number, number], b1: [number, number], b2: [number, number]): boolean {
+  const d1 = cross2(b1, b2, a1);
+  const d2 = cross2(b1, b2, a2);
+  const d3 = cross2(a1, a2, b1);
+  const d4 = cross2(a1, a2, b2);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+  if (d1 === 0 && pointOnSegment(a1, b1, b2)) return true;
+  if (d2 === 0 && pointOnSegment(a2, b1, b2)) return true;
+  if (d3 === 0 && pointOnSegment(b1, a1, a2)) return true;
+  if (d4 === 0 && pointOnSegment(b2, a1, a2)) return true;
+  return false;
+}
+
+/** True if a closed polygon has crossing/touching non-adjacent edges or 180° spike fold-backs. */
+export function hasPolygonSelfIntersection(pts: [number, number][]): boolean {
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - 1 + n) % n];
+    const cur = pts[i];
+    const next = pts[(i + 1) % n];
+    if (cross2(prev, cur, next) === 0) {
+      const dot = (prev[0] - cur[0]) * (next[0] - cur[0]) + (prev[1] - cur[1]) * (next[1] - cur[1]);
+      if (dot > 0) return true;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const a1 = pts[i], a2 = pts[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const b1 = pts[j], b2 = pts[(j + 1) % n];
+      if (segmentsIntersect(a1, a2, b1, b2)) return true;
+    }
+  }
+  return false;
+}
+
+/** Validate and snap custom zone polygon points onto the 4px grid. Throws on invalid polygons. */
+export function validateZonePoints(points: [number, number][]): [number, number][] {
+  if (!Array.isArray(points) || points.length < MIN_ZONE_POLYGON_POINTS || points.length > MAX_ZONE_POLYGON_POINTS) {
+    throw new Error(`zone polygon requires ${MIN_ZONE_POLYGON_POINTS}–${MAX_ZONE_POLYGON_POINTS} vertices`);
+  }
+  const snapped: [number, number][] = [];
+  for (const pt of points) {
+    if (!Array.isArray(pt) || pt.length !== 2 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+      throw new Error('zone polygon vertex must be a finite [x, y] pair');
+    }
+    snapped.push([snap4(pt[0]), snap4(pt[1])]);
+  }
+  for (let i = 0; i < snapped.length; i++) {
+    const a = snapped[i];
+    const b = snapped[(i + 1) % snapped.length];
+    if (a[0] === b[0] && a[1] === b[1]) {
+      throw new Error('zone polygon cannot have duplicate adjacent vertices');
+    }
+  }
+  const b = polygonBounds(snapped);
+  if (b.w < MIN_ZONE_H || b.h < MIN_ZONE_H || polygonArea(snapped) < 256) {
+    throw new Error('zone polygon is too small or degenerate');
+  }
+  if (hasPolygonSelfIntersection(snapped)) {
+    throw new Error('zone polygon edges cannot self-intersect');
+  }
+  return snapped;
+}
+
+export function isValidZonePoints(points?: [number, number][] | null): points is [number, number][] {
+  if (!points) return false;
+  try {
+    validateZonePoints(points);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Proportionally scale polygon points from old bounds to new bounds on the 4px grid. */
+export function scaleZonePoints(
+  pts: [number, number][],
+  oldX: number, oldY: number, oldW: number, oldH: number,
+  newX: number, newY: number, newW: number, newH: number,
+): [number, number][] {
+  if (oldW <= 0 || oldH <= 0) return pts.map(([px, py]): [number, number] => [snap4(px), snap4(py)]);
+  const sx = newW / oldW, sy = newH / oldH;
+  return pts.map(([px, py]): [number, number] => [
+    snap4(newX + (px - oldX) * sx),
+    snap4(newY + (py - oldY) * sy),
+  ]);
+}
+
+/** Insert a vertex along edge `edgeIndex` (defaults to snapped midpoint). Returns null if invalid. */
+export function insertPolygonVertex(
+  pts: [number, number][],
+  edgeIndex: number,
+  point?: [number, number],
+): [number, number][] | null {
+  if (!Array.isArray(pts) || pts.length < MIN_ZONE_POLYGON_POINTS || pts.length >= MAX_ZONE_POLYGON_POINTS) return null;
+  if (!Number.isInteger(edgeIndex) || edgeIndex < 0 || edgeIndex >= pts.length) return null;
+  const a = pts[edgeIndex];
+  const b = pts[(edgeIndex + 1) % pts.length];
+  const nextPt: [number, number] = point
+    ? [snap4(point[0]), snap4(point[1])]
+    : [snap4((a[0] + b[0]) / 2), snap4((a[1] + b[1]) / 2)];
+  const candidate: [number, number][] = [
+    ...pts.slice(0, edgeIndex + 1).map(([px, py]): [number, number] => [px, py]),
+    nextPt,
+    ...pts.slice(edgeIndex + 1).map(([px, py]): [number, number] => [px, py]),
+  ];
+  try {
+    return validateZonePoints(candidate);
+  } catch {
+    return null;
+  }
+}
+
+/** Move vertex `vertexIndex` to snapped (x, y). Returns null if the resulting polygon is invalid. */
+export function movePolygonVertex(
+  pts: [number, number][],
+  vertexIndex: number,
+  x: number,
+  y: number,
+): [number, number][] | null {
+  if (!Array.isArray(pts) || pts.length < MIN_ZONE_POLYGON_POINTS) return null;
+  if (!Number.isInteger(vertexIndex) || vertexIndex < 0 || vertexIndex >= pts.length) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const candidate = pts.map(([px, py], i): [number, number] => (i === vertexIndex ? [snap4(x), snap4(y)] : [px, py]));
+  try {
+    return validateZonePoints(candidate);
+  } catch {
+    return null;
+  }
+}
+
+/** Delete vertex `vertexIndex`, keeping at least MIN_ZONE_POLYGON_POINTS and a valid polygon. */
+export function deletePolygonVertex(pts: [number, number][], vertexIndex: number): [number, number][] | null {
+  if (!Array.isArray(pts) || pts.length <= MIN_ZONE_POLYGON_POINTS) return null;
+  if (!Number.isInteger(vertexIndex) || vertexIndex < 0 || vertexIndex >= pts.length) return null;
+  const candidate = pts.filter((_, i) => i !== vertexIndex).map(([px, py]): [number, number] => [px, py]);
+  try {
+    return validateZonePoints(candidate);
+  } catch {
+    return null;
+  }
+}
+
+/** Find the interior horizontal span [left, right] of a polygon at scanline y containing refX. */
+export function polygonHorizontalSpanAt(pts: [number, number][], y: number, refX: number): { left: number; right: number } | null {
+  const xs: number[] = [];
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i], [xj, yj] = pts[j];
+    if ((yi > y) !== (yj > y)) {
+      xs.push(xi + ((y - yi) * (xj - xi)) / (yj - yi));
+    }
+  }
+  xs.sort((a, b) => a - b);
+  for (let i = 0; i + 1 < xs.length; i += 2) {
+    if (refX >= xs[i] - 1 && refX <= xs[i + 1] + 1) {
+      return { left: xs[i], right: xs[i + 1] };
+    }
+  }
+  return xs.length >= 2 ? { left: xs[0], right: xs[xs.length - 1] } : null;
+}
+
 /** Clockwise orthogonal polygon vertices for any zone (rect, L-shape cutout, or explicit points). */
 export function zonePolygonPoints(z: ZoneIR): [number, number][] {
-  if (z.points && z.points.length >= 4) return z.points;
+  if (z.points && z.points.length >= MIN_ZONE_POLYGON_POINTS) return z.points.map(([px, py]): [number, number] => [px, py]);
   const c = clampCutout(z.w, z.h, z.cutout);
   const { x, y, w, h } = z;
   if (!c) {
@@ -497,8 +697,21 @@ export function zoneHeaderRect(z: ZoneIR): { x: number; y: number; w: number; h:
   const c = clampCutout(z.w, z.h, z.cutout);
   if (c?.corner === 'top-left') return { x: z.x + c.w, y: z.y, w: z.w - c.w, h: 28 };
   if (c?.corner === 'top-right') return { x: z.x, y: z.y, w: z.w - c.w, h: 28 };
-  if (z.points && z.points.length >= 4) {
+  if (z.points && z.points.length >= MIN_ZONE_POLYGON_POINTS) {
     const minY = Math.min(...z.points.map(p => p[1]));
+    let bestEdge: { x: number; w: number } | null = null;
+    for (let i = 0; i < z.points.length; i++) {
+      const a = z.points[i];
+      const b = z.points[(i + 1) % z.points.length];
+      if (Math.abs(a[1] - minY) <= 1 && Math.abs(b[1] - minY) <= 1) {
+        const ex = Math.min(a[0], b[0]);
+        const ew = Math.abs(b[0] - a[0]);
+        if (!bestEdge || ew > bestEdge.w) bestEdge = { x: ex, w: ew };
+      }
+    }
+    if (bestEdge && bestEdge.w >= 40) {
+      return { x: bestEdge.x, y: minY, w: Math.max(80, bestEdge.w), h: 28 };
+    }
     const topPts = z.points.filter(p => Math.abs(p[1] - minY) <= 1).map(p => p[0]);
     if (topPts.length >= 2) {
       const minX = Math.min(...topPts), maxX = Math.max(...topPts);
@@ -766,12 +979,15 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (cur.zones.some(z => z.id === op.id)) throw new Error(`zone ${op.id} exists`);
           if (cur.zones.length >= MAX_ZONES) throw new Error(`max ${MAX_ZONES} zones`);
           if (op.parent && !cur.zones.some(z => z.id === op.parent)) throw new Error(`parent zone ${op.parent} missing`);
-          const zw = Math.max(MIN_ZONE_W, snap4(op.w));
-          const zh = Math.max(MIN_ZONE_H, snap4(op.h));
-          const cutout = clampCutout(zw, zh, op.cutout) ?? undefined;
-          const points = op.points && op.points.length >= 4
-            ? op.points.map(([px, py]): [number, number] => [snap4(px), snap4(py)])
+          const points = op.points !== undefined && op.points !== null
+            ? validateZonePoints(op.points)
             : undefined;
+          const bounds = points ? polygonBounds(points) : null;
+          const zx = bounds ? bounds.x : snap4(op.x);
+          const zy = bounds ? bounds.y : snap4(op.y);
+          const zw = bounds ? bounds.w : Math.max(MIN_ZONE_W, snap4(op.w));
+          const zh = bounds ? bounds.h : Math.max(MIN_ZONE_H, snap4(op.h));
+          const cutout = points ? undefined : (clampCutout(zw, zh, op.cutout) ?? undefined);
           cur.zones.push({
             id: op.id, label: op.label,
             meta: op.meta || undefined,
@@ -783,7 +999,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
             layoutDirection: op.layoutDirection ?? undefined,
             cutout,
             points,
-            x: snap4(op.x), y: snap4(op.y),
+            x: zx, y: zy,
             w: zw, h: zh,
           });
           break;
@@ -791,6 +1007,13 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
         case 'update_zone': {
           const z = cur.zones.find(z => z.id === op.id);
           if (!z) throw new Error(`zone ${op.id} missing`);
+          if (op.parent !== undefined) {
+            if (op.parent === z.id) throw new Error('zone cannot parent itself');
+            if (op.parent && descendantZoneIds(cur.zones, z.id).has(op.parent)) throw new Error('cyclic zone parent');
+          }
+          const validatedPoints = op.points !== undefined && op.points !== null
+            ? validateZonePoints(op.points)
+            : undefined;
           if (op.label !== undefined) z.label = op.label;
           if (op.meta !== undefined) z.meta = op.meta || undefined;
           if (op.icon !== undefined) z.icon = op.icon || undefined;
@@ -798,11 +1021,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           if (op.align !== undefined) z.align = op.align;
           if (op.fontSize !== undefined) z.fontSize = clampFontSize(op.fontSize);
           if (op.layoutDirection !== undefined) z.layoutDirection = op.layoutDirection ?? undefined;
-          if (op.parent !== undefined) {
-            if (op.parent === z.id) throw new Error('zone cannot parent itself');
-            if (op.parent && descendantZoneIds(cur.zones, z.id).has(op.parent)) throw new Error('cyclic zone parent');
-            z.parent = op.parent;
-          }
+          if (op.parent !== undefined) z.parent = op.parent;
           if (op.x !== undefined) z.x = snap4(op.x);
           if (op.y !== undefined) z.y = snap4(op.y);
           if (op.w !== undefined) z.w = Math.max(MIN_ZONE_W, snap4(op.w));
@@ -812,10 +1031,19 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
             if (z.cutout) z.points = undefined;
           }
           if (op.points !== undefined) {
-            z.points = op.points && op.points.length >= 4
-              ? op.points.map(([px, py]): [number, number] => [snap4(px), snap4(py)])
-              : undefined;
-            if (z.points) z.cutout = undefined;
+            if (validatedPoints) {
+              const bounds = polygonBounds(validatedPoints);
+              z.points = validatedPoints;
+              z.cutout = undefined;
+              z.x = bounds.x;
+              z.y = bounds.y;
+              z.w = bounds.w;
+              z.h = bounds.h;
+            } else {
+              z.points = undefined;
+              z.w = Math.max(MIN_ZONE_W, z.w);
+              z.h = Math.max(MIN_ZONE_H, z.h);
+            }
           }
           break;
         }
@@ -850,11 +1078,7 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
           z.h = Math.max(MIN_ZONE_H, snap4(op.h));
           if (z.cutout) z.cutout = clampCutout(z.w, z.h, z.cutout) ?? undefined;
           if (z.points && oldW > 0 && oldH > 0) {
-            const sx = z.w / oldW, sy = z.h / oldH;
-            z.points = z.points.map(([px, py]): [number, number] => [
-              snap4(z.x + (px - oldX) * sx),
-              snap4(z.y + (py - oldY) * sy),
-            ]);
+            z.points = scaleZonePoints(z.points, oldX, oldY, oldW, oldH, z.x, z.y, z.w, z.h);
           }
           const selected = new Set(op.selected ?? []);
           if (selected.size) {
@@ -1012,7 +1236,9 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         const z = before.zones.find(z => z.id === op.id);
         if (z) inv.push({
           op: 'add_zone', id: z.id, label: z.label, meta: z.meta, parent: z.parent,
-          icon: z.icon, style: z.style, align: z.align, fontSize: z.fontSize, layoutDirection: z.layoutDirection, cutout: z.cutout, points: z.points,
+          icon: z.icon, style: z.style, align: z.align, fontSize: z.fontSize, layoutDirection: z.layoutDirection,
+          cutout: z.cutout ? { ...z.cutout } : undefined,
+          points: z.points ? z.points.map(([px, py]): [number, number] => [px, py]) : undefined,
           x: z.x, y: z.y, w: z.w, h: z.h,
         });
         curEdges(before, op.id).forEach(e => inv.push({
@@ -1054,7 +1280,9 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
         if (z) inv.push({
           op: 'update_zone', id: op.id, label: z.label, meta: z.meta ?? '',
           parent: z.parent ?? null, icon: z.icon ?? '', style: z.style ?? 'default',
-          align: z.align, fontSize: z.fontSize ?? null, layoutDirection: z.layoutDirection ?? null, cutout: z.cutout ?? null, points: z.points ?? null,
+          align: z.align, fontSize: z.fontSize ?? null, layoutDirection: z.layoutDirection ?? null,
+          cutout: z.cutout ? { ...z.cutout } : null,
+          points: z.points ? z.points.map(([px, py]): [number, number] => [px, py]) : null,
           x: z.x, y: z.y, w: z.w, h: z.h,
         });
         break;
@@ -1066,7 +1294,11 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
       case 'resize_zone': {
         const z = before.zones.find(z => z.id === op.id);
         if (z) {
-          inv.push({ op: 'update_zone', id: op.id, x: z.x, y: z.y, w: z.w, h: z.h });
+          inv.push({
+            op: 'update_zone', id: op.id, x: z.x, y: z.y, w: z.w, h: z.h,
+            cutout: z.cutout ? { ...z.cutout } : null,
+            points: z.points ? z.points.map(([px, py]): [number, number] => [px, py]) : null,
+          });
           for (const id of op.selected ?? []) {
             const child = before.nodes.find(n => n.id === id && n.zone === op.id);
             if (child) inv.push({ op: 'update_node', id, x: child.x, y: child.y, pinned: child.pinned });

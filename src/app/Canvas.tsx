@@ -7,15 +7,17 @@ import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import type { DiagramIR, NodeIR, ZoneIR, EdgeIR, GraphOp, NodeRole, ZoneCutoutCorner } from '../core/ir';
 import {
   snap4, DEFAULT_W, DEFAULT_H, MIN_NODE_W, MIN_NODE_H, MIN_ZONE_W, MIN_ZONE_H,
+  MIN_ZONE_POLYGON_POINTS, MAX_ZONE_POLYGON_POINTS,
   sortZonesByDepth, zoneDepth, descendantZoneIds, isNodeInZone,
   zonePolygonPoints, roundedPolygonPath, zoneHeaderRect, zoneElbowPoint, pointInPolygon, clampCutout,
+  polygonBounds, scaleZonePoints, insertPolygonVertex, movePolygonVertex,
   textWidthBudget, computeNodeTypography, computeZoneTypography, measureNodeFit,
 } from '../core/ir';
 import { repositionSelectedChildren } from './selection-layout';
 export { textWidthBudget };
 import { routeAll, pathWithHops, computeAttachPoints } from '../core/router';
 import {
-  DEFAULT_GRID, computeSnapMove, computeSnapResize, finalizeNodeDrop,
+  DEFAULT_GRID, computeSnapMove, computeSnapResize, finalizeNodeDrop, snapPolygonVertex,
   type GridSize, type SnapGuide,
 } from '../core/snap';
 import { ICONS } from '../core/icons';
@@ -33,12 +35,17 @@ interface CanvasProps {
   onRenameDone?: () => void;
   /** transient pulse overlay (SMIL animate, self-clearing in App) from palette jump-to-element */
   highlight?: { id: string; nonce: number } | null;
+  editingPolygonId?: string | null;
+  selectedVertex?: number | null;
+  onSelectVertex?: (index: number | null) => void;
+  onDeleteVertex?: (zoneId: string, index: number) => void;
+  onPolygonError?: (msg: string) => void;
 }
 
 type ResizeHandle = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
 
 interface DragState {
-  kind: 'node' | 'zone' | 'resize-node' | 'resize-zone' | 'zone-elbow';
+  kind: 'node' | 'zone' | 'resize-node' | 'resize-zone' | 'zone-elbow' | 'poly-vertex' | 'poly-add-vertex';
   id: string;
   startX: number; startY: number;
   curX: number; curY: number;
@@ -46,6 +53,8 @@ interface DragState {
   origW: number; origH: number;
   handle?: ResizeHandle;
   elbowCorner?: ZoneCutoutCorner;
+  vertexIndex?: number;
+  origPoints?: [number, number][];
   altKey?: boolean;
   moved: boolean;
 }
@@ -132,7 +141,10 @@ function SvgIcon({ name, x, y, size, color }: { name?: string; x: number; y: num
   );
 }
 
-export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameTrigger, onRenameDone, highlight }: CanvasProps) {
+export function Canvas({
+  ir, slug, onChange, selection, onSelect, theme, renameTrigger, onRenameDone, highlight,
+  editingPolygonId, selectedVertex, onSelectVertex, onDeleteVertex, onPolygonError,
+}: CanvasProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const selectedSet = new Set(selection);
   const selected = selectedSet;
@@ -195,9 +207,53 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
 
   // Live provisional IR + magnetic alignment guides during drag or resize
   const { liveIR, guides } = useMemo<{ liveIR: DiagramIR; guides: SnapGuide[] }>(() => {
-    if (!drag || !drag.moved) return { liveIR: ir, guides: [] };
+    if (!drag) return { liveIR: ir, guides: [] };
+    if (drag.kind === 'poly-add-vertex' && drag.origPoints && drag.vertexIndex !== undefined) {
+      let nextPts: [number, number][] = drag.origPoints;
+      let nextGuides: SnapGuide[] = [];
+      if (drag.moved) {
+        const base = drag.origPoints[drag.vertexIndex];
+        const snapped = snapPolygonVertex(
+          drag.origPoints, drag.vertexIndex,
+          base[0] + (drag.curX - drag.startX), base[1] + (drag.curY - drag.startY),
+          Boolean(drag.altKey),
+        );
+        const movedPts = movePolygonVertex(drag.origPoints, drag.vertexIndex, snapped.x, snapped.y);
+        if (movedPts) {
+          nextPts = movedPts;
+          nextGuides = snapped.guides;
+        }
+      }
+      const bounds = polygonBounds(nextPts);
+      return {
+        liveIR: {
+          ...ir,
+          zones: ir.zones.map(z => z.id === drag.id
+            ? { ...z, points: nextPts, x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h }
+            : z),
+        },
+        guides: nextGuides,
+      };
+    }
+    if (!drag.moved) return { liveIR: ir, guides: [] };
     const dx = drag.curX - drag.startX;
     const dy = drag.curY - drag.startY;
+    if (drag.kind === 'poly-vertex' && drag.origPoints && drag.vertexIndex !== undefined) {
+      const base = drag.origPoints[drag.vertexIndex];
+      const snapped = snapPolygonVertex(drag.origPoints, drag.vertexIndex, base[0] + dx, base[1] + dy, Boolean(drag.altKey));
+      const nextPts = movePolygonVertex(drag.origPoints, drag.vertexIndex, snapped.x, snapped.y);
+      if (!nextPts) return { liveIR: ir, guides: [] };
+      const bounds = polygonBounds(nextPts);
+      return {
+        liveIR: {
+          ...ir,
+          zones: ir.zones.map(z => z.id === drag.id
+            ? { ...z, points: nextPts, x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h }
+            : z),
+        },
+        guides: snapped.guides,
+      };
+    }
     if (drag.kind === 'node') {
       const node = ir.nodes.find(n => n.id === drag.id);
       if (!node) return { liveIR: ir, guides: [] };
@@ -237,7 +293,14 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
       return {
         liveIR: {
           ...ir,
-          zones: ir.zones.map(z => desc.has(z.id) ? { ...z, x: snap4(z.x + sdx), y: snap4(z.y + sdy) } : z),
+          zones: ir.zones.map(z => desc.has(z.id)
+            ? {
+                ...z,
+                x: snap4(z.x + sdx),
+                y: snap4(z.y + sdy),
+                points: z.points ? z.points.map(([px, py]): [number, number] => [snap4(px + sdx), snap4(py + sdy)]) : undefined,
+              }
+            : z),
           nodes: ir.nodes.map(n => ((n.zone && desc.has(n.zone)) || isNodeInZone(n, root))
             ? { ...n, x: snap4(n.x + sdx), y: snap4(n.y + sdy) }
             : n),
@@ -260,6 +323,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
                 ...z,
                 x: next.x, y: next.y, w: next.w, h: next.h,
                 cutout: z.cutout ? (clampCutout(next.w, next.h, z.cutout) ?? undefined) : undefined,
+                points: z.points ? scaleZonePoints(z.points, z.x, z.y, z.w, z.h, next.x, next.y, next.w, next.h) : undefined,
               }
             : z),
         }, drag.id, selection),
@@ -332,6 +396,50 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
     updateDrag({ kind: 'zone-elbow', id: zone.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: zone.x, origY: zone.y, origW: c.w, origH: c.h, elbowCorner: c.corner, moved: false });
   }, [toCanvas, updateDrag]);
 
+  const startDragPolygonVertex = useCallback((e: React.PointerEvent, zone: ZoneIR, vertexIndex: number) => {
+    if (!zone.points || zone.points.length < MIN_ZONE_POLYGON_POINTS) return;
+    if (e.button === 2) return;
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (e.altKey) {
+      onDeleteVertex?.(zone.id, vertexIndex);
+      return;
+    }
+    svgRef.current?.setPointerCapture?.(e.pointerId);
+    onSelectVertex?.(vertexIndex);
+    const p = toCanvas(e.clientX, e.clientY);
+    const origPoints = zone.points.map(([px, py]): [number, number] => [px, py]);
+    updateDrag({
+      kind: 'poly-vertex', id: zone.id, vertexIndex, origPoints,
+      startX: p.x, startY: p.y, curX: p.x, curY: p.y,
+      origX: zone.x, origY: zone.y, origW: zone.w, origH: zone.h,
+      moved: false,
+    });
+  }, [onDeleteVertex, onSelectVertex, toCanvas, updateDrag]);
+
+  const startAddPolygonVertex = useCallback((e: React.PointerEvent, zone: ZoneIR, edgeIndex: number) => {
+    if (!zone.points || zone.points.length < MIN_ZONE_POLYGON_POINTS) return;
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const inserted = insertPolygonVertex(zone.points, edgeIndex);
+    if (!inserted) {
+      onPolygonError?.(`cannot add vertex (max ${MAX_ZONE_POLYGON_POINTS} vertices or edge too short)`);
+      return;
+    }
+    svgRef.current?.setPointerCapture?.(e.pointerId);
+    const newIndex = edgeIndex + 1;
+    onSelectVertex?.(newIndex);
+    const p = toCanvas(e.clientX, e.clientY);
+    updateDrag({
+      kind: 'poly-add-vertex', id: zone.id, vertexIndex: newIndex, origPoints: inserted,
+      startX: p.x, startY: p.y, curX: p.x, curY: p.y,
+      origX: zone.x, origY: zone.y, origW: zone.w, origH: zone.h,
+      moved: false,
+    });
+  }, [onPolygonError, onSelectVertex, toCanvas, updateDrag]);
+
   const onPointerMove = useCallback((e: React.PointerEvent) => {
     // 2-finger pinch-zoom + pan for touch screens (iPhone/iPad)
     if (e.pointerType === 'touch' && touchPtsRef.current.has(e.pointerId)) {
@@ -378,10 +486,35 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
 
   const endDrag = useCallback(() => {
     const drag = dragRef.current;
+    if (drag && drag.kind === 'poly-add-vertex' && drag.origPoints && drag.vertexIndex !== undefined) {
+      let nextPts: [number, number][] = drag.origPoints;
+      if (drag.moved) {
+        const base = drag.origPoints[drag.vertexIndex];
+        const snapped = snapPolygonVertex(
+          drag.origPoints, drag.vertexIndex,
+          base[0] + (drag.curX - drag.startX), base[1] + (drag.curY - drag.startY),
+          Boolean(drag.altKey),
+        );
+        nextPts = movePolygonVertex(drag.origPoints, drag.vertexIndex, snapped.x, snapped.y) ?? drag.origPoints;
+      }
+      onChange([{ op: 'update_zone', id: drag.id, points: nextPts }]);
+      updateDrag(null);
+      return;
+    }
     if (drag && drag.moved) {
       const dx = drag.curX - drag.startX;
       const dy = drag.curY - drag.startY;
-      if (drag.kind === 'node') {
+      if (drag.kind === 'poly-vertex' && drag.origPoints && drag.vertexIndex !== undefined) {
+        const base = drag.origPoints[drag.vertexIndex];
+        const snapped = snapPolygonVertex(drag.origPoints, drag.vertexIndex, base[0] + dx, base[1] + dy, Boolean(drag.altKey));
+        const nextPts = movePolygonVertex(drag.origPoints, drag.vertexIndex, snapped.x, snapped.y);
+        if (nextPts) {
+          const changed = nextPts.some(([px, py], idx) => px !== drag.origPoints![idx][0] || py !== drag.origPoints![idx][1]);
+          if (changed) onChange([{ op: 'update_zone', id: drag.id, points: nextPts }]);
+        } else {
+          onPolygonError?.('polygon edges cannot self-intersect or collapse');
+        }
+      } else if (drag.kind === 'node') {
         const node = ir.nodes.find(n => n.id === drag.id);
         if (node) {
           const snapped = computeSnapMove({
@@ -433,7 +566,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
       }
     }
     updateDrag(null);
-  }, [ir, gridSize, onChange, selection, updateDrag]);
+  }, [ir, gridSize, onChange, onPolygonError, selection, updateDrag]);
 
   const hitNode = useCallback((x: number, y: number): NodeIR | null => {
     for (let i = ir.nodes.length - 1; i >= 0; i--) {
@@ -487,7 +620,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
   }, [conn, finishConn, endDrag, handActive, onSelect]);
 
   const onCanvasDown = useCallback((e: React.PointerEvent) => {
-    if ((e.target as Element).closest('[data-testid^="resize-"]')) return;
+    if ((e.target as Element).closest('[data-testid^="resize-"], [data-testid^="poly-"]')) return;
     if (!(e.shiftKey || e.metaKey || e.ctrlKey)) onSelect([]);
     if (e.pointerType === 'touch') {
       touchPtsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -645,6 +778,29 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
       }
       const zone = ir.zones.find(z => z.id === selection[0]);
       if (zone) {
+        if (
+          editingPolygonId === zone.id &&
+          zone.points &&
+          selectedVertex !== null &&
+          selectedVertex !== undefined &&
+          selectedVertex >= 0 &&
+          selectedVertex < zone.points.length
+        ) {
+          const curPt = zone.points[selectedVertex];
+          const nudgeVertex = (dx: number, dy: number) => {
+            const nextPts = movePolygonVertex(zone.points!, selectedVertex, curPt[0] + dx, curPt[1] + dy);
+            if (nextPts) onChange([{ op: 'update_zone', id: zone.id, points: nextPts }]);
+            else onPolygonError?.('polygon edges cannot self-intersect or collapse');
+          };
+          switch (e.key) {
+            case 'ArrowLeft': e.preventDefault(); nudgeVertex(-4, 0); return;
+            case 'ArrowRight': e.preventDefault(); nudgeVertex(4, 0); return;
+            case 'ArrowUp': e.preventDefault(); nudgeVertex(0, -4); return;
+            case 'ArrowDown': e.preventDefault(); nudgeVertex(0, 4); return;
+            case 'Delete':
+            case 'Backspace': e.preventDefault(); onDeleteVertex?.(zone.id, selectedVertex); return;
+          }
+        }
         switch (e.key) {
           case 'ArrowLeft': e.preventDefault(); onChange([{ op: 'move_zone', id: zone.id, dx: -4, dy: 0 }]); break;
           case 'ArrowRight': e.preventDefault(); onChange([{ op: 'move_zone', id: zone.id, dx: 4, dy: 0 }]); break;
@@ -664,7 +820,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selection, ir.nodes, ir.zones, ir.edges, onChange, onSelect, editing, renaming, openRenameFor]);
+  }, [selection, ir.nodes, ir.zones, ir.edges, onChange, onSelect, editing, renaming, openRenameFor, editingPolygonId, selectedVertex, onDeleteVertex, onPolygonError]);
 
   // ---- Space hold to pan + H pan toggle + zoom keys (+/- / 0) ----
   useEffect(() => {
@@ -781,7 +937,11 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
             const depth = zoneDepth(liveIR.zones, z.id);
             const zt = zoneTreatment(skin, z.style, depth, dark);
             const selected = selectedSet.has(z.id);
-            const isPoly = Boolean(z.cutout || (z.points && z.points.length >= 4));
+            const hasCustomPoly = Boolean(z.points && z.points.length >= MIN_ZONE_POLYGON_POINTS);
+            const isPoly = Boolean(z.cutout || hasCustomPoly);
+            const isEditingPoly = editingPolygonId === z.id && hasCustomPoly;
+            const polyPts = isPoly ? zonePolygonPoints(z) : null;
+            const polyPath = polyPts ? roundedPolygonPath(polyPts, 8) : '';
             const hdr = zoneHeaderRect(z);
             const elbow = zoneElbowPoint(z);
             const isRich = Boolean(z.icon || z.meta || z.parent || isPoly || z.fontSize || orderedZones.some(o => o.parent === z.id));
@@ -795,14 +955,26 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
             return (
               <g key={z.id} data-testid={`zone-${z.id}`}>
                 {isPoly ? (
-                  <path
-                    d={roundedPolygonPath(zonePolygonPoints(z), 8)}
-                    fill={zt.fill}
-                    stroke={selected ? skin.accent : zt.stroke}
-                    strokeWidth={selected ? 1.5 : (zt.strokeWidth ?? 0.9)}
-                    strokeDasharray={zt.dashed ? '5,3' : undefined}
-                    style={{ pointerEvents: 'none' }}
-                  />
+                  <>
+                    <path
+                      d={polyPath}
+                      fill={zt.fill}
+                      stroke={selected ? skin.accent : zt.stroke}
+                      strokeWidth={selected ? 1.5 : (zt.strokeWidth ?? 0.9)}
+                      strokeDasharray={zt.dashed ? '5,3' : undefined}
+                      style={{ pointerEvents: 'none' }}
+                    />
+                    <path
+                      data-testid={`zone-hit-${z.id}`}
+                      d={polyPath}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={14}
+                      style={{ cursor: 'grab' }}
+                      onPointerDown={e => startDragZone(e, z)}
+                      onDoubleClick={e => { e.stopPropagation(); openRenameFor(z.id); }}
+                    />
+                  </>
                 ) : (
                   <rect
                     x={z.x} y={z.y} width={z.w} height={z.h} rx={8}
@@ -839,7 +1011,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
                   </>
                 )}
                 {/* Zone quick-connect, 8-handle resize, and L-shape inner-elbow handles when selected */}
-                {selected && (
+                {selected && !isEditingPoly && (
                   <>
                     <ResizeHandles
                       id={z.id} x={z.x} y={z.y} w={z.w} h={z.h} color={skin.accent} paper={skin.paper}
@@ -1014,6 +1186,67 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
               </g>
             );
           })}
+
+          {/* custom polygon vertex-editing overlay (rendered above nodes so handles are always accessible) */}
+          {editingPolygonId && (() => {
+            const z = liveIR.zones.find(item => item.id === editingPolygonId);
+            if (!z || !z.points || z.points.length < MIN_ZONE_POLYGON_POINTS || !selectedSet.has(z.id)) return null;
+            const pts = z.points;
+            const canAdd = pts.length < MAX_ZONE_POLYGON_POINTS;
+            return (
+              <g data-testid="polygon-edit-overlay">
+                <path
+                  d={roundedPolygonPath(pts, 8)}
+                  fill="none"
+                  stroke={skin.accent}
+                  strokeWidth={1.5}
+                  strokeDasharray="4,3"
+                  style={{ pointerEvents: 'none' }}
+                />
+                {canAdd && pts.map((pt, i) => {
+                  const next = pts[(i + 1) % pts.length];
+                  if (Math.hypot(next[0] - pt[0], next[1] - pt[1]) < 16) return null;
+                  const mx = (pt[0] + next[0]) / 2;
+                  const my = (pt[1] + next[1]) / 2;
+                  return (
+                    <g
+                      key={`add-${i}`}
+                      data-testid={`poly-add-${z.id}-${i}`}
+                      style={{ cursor: 'copy' }}
+                      onPointerDown={e => startAddPolygonVertex(e, z, i)}
+                      onDoubleClick={e => e.stopPropagation()}
+                    >
+                      <circle cx={mx} cy={my} r={6} fill={skin.paper} stroke={skin.link} strokeWidth={1.2} />
+                      <line x1={mx - 2.5} y1={my} x2={mx + 2.5} y2={my} stroke={skin.link} strokeWidth={1.2} style={{ pointerEvents: 'none' }} />
+                      <line x1={mx} y1={my - 2.5} x2={mx} y2={my + 2.5} stroke={skin.link} strokeWidth={1.2} style={{ pointerEvents: 'none' }} />
+                    </g>
+                  );
+                })}
+                {pts.map(([vx, vy], i) => {
+                  const isSel = selectedVertex === i;
+                  return (
+                    <circle
+                      key={`v-${i}`}
+                      data-testid={`poly-vertex-${z.id}-${i}`}
+                      data-selected={isSel ? 'true' : undefined}
+                      cx={vx} cy={vy} r={6}
+                      fill={isSel ? skin.accent : skin.paper}
+                      stroke={isSel ? skin.paper : skin.accent}
+                      strokeWidth={1.6}
+                      style={{ cursor: 'move' }}
+                      onPointerDown={e => startDragPolygonVertex(e, z, i)}
+                      onContextMenu={e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onDeleteVertex?.(z.id, i);
+                      }}
+                      onDoubleClick={e => e.stopPropagation()}
+                    />
+                  );
+                })}
+              </g>
+            );
+          })()}
 
           {/* magnetic smart alignment guides (shown transiently while dragging/resizing) */}
           {guides.map((g, i) => (

@@ -103,6 +103,18 @@ export function computeAttachPoints(ir: DiagramIR): Map<string, AttachPoint> {
         else if (side === 'left' && c.corner === 'bottom-left') { L = b.h - c.h; }
         else if (side === 'right' && c.corner === 'top-right') { start = b.y + c.h; L = b.h - c.h; }
         else if (side === 'right' && c.corner === 'bottom-right') { L = b.h - c.h; }
+      } else if (z?.points && z.points.length >= 4) {
+        const edgeX = side === 'left' ? b.x : b.x + b.w;
+        let best: { start: number; len: number } | null = null;
+        for (let i = 0; i < z.points.length; i++) {
+          const p1 = z.points[i], p2 = z.points[(i + 1) % z.points.length];
+          if (Math.abs(p1[0] - edgeX) <= 1 && Math.abs(p2[0] - edgeX) <= 1) {
+            const lo = Math.min(p1[1], p2[1]);
+            const len = Math.abs(p2[1] - p1[1]);
+            if (len >= 16 && (!best || len > best.len)) best = { start: lo, len };
+          }
+        }
+        if (best) { start = best.start; L = best.len; }
       }
     } else {
       start = b.x; L = b.w;
@@ -111,6 +123,18 @@ export function computeAttachPoints(ir: DiagramIR): Map<string, AttachPoint> {
         else if (side === 'top' && c.corner === 'top-right') { L = b.w - c.w; }
         else if (side === 'bottom' && c.corner === 'bottom-left') { start = b.x + c.w; L = b.w - c.w; }
         else if (side === 'bottom' && c.corner === 'bottom-right') { L = b.w - c.w; }
+      } else if (z?.points && z.points.length >= 4) {
+        const edgeY = side === 'top' ? b.y : b.y + b.h;
+        let best: { start: number; len: number } | null = null;
+        for (let i = 0; i < z.points.length; i++) {
+          const p1 = z.points[i], p2 = z.points[(i + 1) % z.points.length];
+          if (Math.abs(p1[1] - edgeY) <= 1 && Math.abs(p2[1] - edgeY) <= 1) {
+            const lo = Math.min(p1[0], p2[0]);
+            const len = Math.abs(p2[0] - p1[0]);
+            if (len >= 16 && (!best || len > best.len)) best = { start: lo, len };
+          }
+        }
+        if (best) { start = best.start; L = best.len; }
       }
     }
     const minGap = Math.min(FAN_MIN, Math.max(FAN_MIN_SMALL, L / (n + 1)));
