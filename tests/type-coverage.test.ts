@@ -201,6 +201,24 @@ describe('remaining visual type coverage', () => {
     expect(svg).toContain('data-type-renderer="it-current-state"');
   });
 
+  it.each(graphTypes.filter(type => !['architecture', 'flowchart', 'nested'].includes(type)))('%s scopes every SVG ID and marker reference by slug', type => {
+    const first = renderSVG(typeStarter(type)!, { slug: 'a' }).svg;
+    const second = renderSVG(typeStarter(type)!, { slug: 'b' }).svg;
+    const firstIds = [...first.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+    const secondIds = [...second.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+    expect(new Set(firstIds).size).toBe(firstIds.length);
+    expect(new Set(secondIds).size).toBe(secondIds.length);
+    expect(firstIds.filter(id => id !== 'a-title' && id !== 'a-desc')).toEqual(secondIds.filter(id => id !== 'b-title' && id !== 'b-desc').map(id => id.replace(/^b-/, 'a-')));
+    expect(firstIds.every(id => id.startsWith('a-'))).toBe(true);
+    expect(secondIds.every(id => id.startsWith('b-'))).toBe(true);
+    for (const reference of first.matchAll(/(?:marker-end|marker-start)="url\(#([^)]+)\)"/g)) {
+      expect(firstIds).toContain(reference[1]);
+    }
+    for (const reference of second.matchAll(/(?:marker-end|marker-start)="url\(#([^)]+)\)"/g)) {
+      expect(secondIds).toContain(reference[1]);
+    }
+  });
+
   it.each([
     ['chart', 'line'],
     ['structural', 'db-schema'],
@@ -212,11 +230,21 @@ describe('remaining visual type coverage', () => {
     const first = renderSVG(starter, { slug: 'first-diagram' }).svg;
     const second = renderSVG(starter, { slug: 'second-diagram' }).svg;
     const firstIds = [...first.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+    const secondIds = [...second.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
     expect(new Set(firstIds).size).toBe(firstIds.length);
+    expect(new Set(secondIds).size).toBe(secondIds.length);
+    expect(firstIds.every(id => id.startsWith('first-diagram-'))).toBe(true);
+    expect(secondIds.every(id => id.startsWith('second-diagram-'))).toBe(true);
     expect(firstIds).toEqual(expect.arrayContaining(['first-diagram-title', 'first-diagram-desc']));
     expect(second).toContain('<title id="second-diagram-title">');
     expect(second).toContain('aria-labelledby="second-diagram-title second-diagram-desc"');
     expect(second).not.toContain('id="first-diagram-title"');
+    for (const reference of first.matchAll(/(?:marker-end|marker-start)="url\(#([^)]+)\)"/g)) {
+      expect(firstIds).toContain(reference[1]);
+    }
+    for (const reference of second.matchAll(/(?:marker-end|marker-start)="url\(#([^)]+)\)"/g)) {
+      expect(secondIds).toContain(reference[1]);
+    }
     expect(first.indexOf('<title')).toBe(first.indexOf('<svg') + first.slice(first.indexOf('<svg')).indexOf('>') + 1);
     expect(renderSVG(starter).svg).toContain('<title id="');
     if (type !== 'line') expect(renderTypeSvg(typeStarter(type)!)).toContain('<title id="diagram-title">');

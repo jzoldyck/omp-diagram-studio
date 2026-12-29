@@ -23,6 +23,7 @@ import { STARTERS } from './starters';
 
 interface CanvasProps {
   ir: DiagramIR;
+  slug: string;
   onChange: (ops: GraphOp[]) => void;
   selection: string | null;
   onSelect: (id: string | null) => void;
@@ -130,7 +131,7 @@ function SvgIcon({ name, x, y, size, color }: { name?: string; x: number; y: num
   );
 }
 
-export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger, onRenameDone, highlight }: CanvasProps) {
+export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameTrigger, onRenameDone, highlight }: CanvasProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [conn, setConn] = useState<ConnState | null>(null);
@@ -736,12 +737,12 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
           <pattern id="snap-dots" width={gridSize} height={gridSize} patternUnits="userSpaceOnUse">
             <circle cx={1} cy={1} r={0.9} fill={skin.dots} />
           </pattern>
-          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.muted} /></marker>
-          <marker id="arrow-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.muted} /></marker>
-          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.accent} /></marker>
-          <marker id="arrow-accent-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.accent} /></marker>
-          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.link} /></marker>
-          <marker id="arrow-link-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.link} /></marker>
+          <marker id={`${slug}-arrow`} markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.muted} /></marker>
+          <marker id={`${slug}-arrow-start`} markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.muted} /></marker>
+          <marker id={`${slug}-arrow-accent`} markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.accent} /></marker>
+          <marker id={`${slug}-arrow-accent-start`} markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.accent} /></marker>
+          <marker id={`${slug}-arrow-link`} markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill={skin.link} /></marker>
+          <marker id={`${slug}-arrow-link-start`} markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill={skin.link} /></marker>
         </defs>
         <rect width="100%" height="100%" fill={skin.paper} data-testid="paper" />
         <g transform={`translate(${-view.x * view.z},${-view.y * view.z}) scale(${view.z})`}>
@@ -855,7 +856,7 @@ export function Canvas({ ir, onChange, selection, onSelect, theme, renameTrigger
             const selected = e.id === selection;
             const transitDashed = r.dashedTransit && e.style !== 'dashed';
             const stroke = selected ? skin.accent : e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-            const marker = selected ? 'arrow-accent' : e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+            const marker = `${slug}-${selected ? 'arrow-accent' : e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
             return (
               <g key={e.id}>
                 <path d={d} fill="none" stroke="transparent" strokeWidth={12} style={{ cursor: 'pointer' }}

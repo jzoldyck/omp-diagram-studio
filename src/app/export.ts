@@ -81,12 +81,12 @@ export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: st
 
   // Arrow markers (both end and start-reversed for universal SVG compatibility on bidirectional edges)
   parts.push(`<defs>
-    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${skin.muted}"/></marker>
-    <marker id="arrow-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill="${skin.muted}"/></marker>
-    <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${skin.accent}"/></marker>
-    <marker id="arrow-accent-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill="${skin.accent}"/></marker>
-    <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${skin.link}"/></marker>
-    <marker id="arrow-link-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill="${skin.link}"/></marker>
+    <marker id="${slug}-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${skin.muted}"/></marker>
+    <marker id="${slug}-arrow-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill="${skin.muted}"/></marker>
+    <marker id="${slug}-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${skin.accent}"/></marker>
+    <marker id="${slug}-arrow-accent-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill="${skin.accent}"/></marker>
+    <marker id="${slug}-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${skin.link}"/></marker>
+    <marker id="${slug}-arrow-link-start" markerWidth="8" markerHeight="6" refX="1" refY="3" orient="auto"><polygon points="8 0, 0 3, 8 6" fill="${skin.link}"/></marker>
   </defs>`);
 
   // Clean paper background (SKILL.md §6 default)
@@ -138,7 +138,7 @@ export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: st
     if (!r || !r.d) continue;
     const transitDashed = r.dashedTransit && e.style !== 'dashed';
     const stroke = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-    const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+    const marker = `${slug}-${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
     const dash = (e.style === 'dashed' || transitDashed) ? ' stroke-dasharray="4,3"' : '';
     const width = e.style === 'accent' ? 1.2 : 1;
     const startAttr = e.bidirectional ? ` marker-start="url(#${marker}-start)"` : '';

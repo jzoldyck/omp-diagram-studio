@@ -50,6 +50,12 @@ try {
       const descId = await svg.locator('desc').getAttribute('id');
       assert.match(titleId ?? '', /diagram-title$/);
       assert.equal(await svg.getAttribute('aria-labelledby'), `${titleId} ${descId}`);
+      const markerReferences = await svg.locator('[marker-end], [marker-start]').evaluateAll(elements => elements.flatMap(element => [element.getAttribute('marker-end'), element.getAttribute('marker-start')]).filter((reference): reference is string => Boolean(reference)));
+      for (const reference of markerReferences) {
+        const id = /url\(#([^)]+)\)/.exec(reference)?.[1];
+        assert.ok(id?.startsWith('diagram-'));
+        assert.equal(await svg.locator(`[id="${id}"]`).count(), 1);
+      }
       assert.equal(await page.getByTestId('canvas-svg').count(), 0, type);
       const expectedNode = typeStarter(type)?.nodes[0]?.label;
       if (expectedNode) assert.match(await svg.textContent() ?? '', new RegExp(expectedNode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));

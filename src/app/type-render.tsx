@@ -26,13 +26,13 @@ function box(b: Box, skin: Skin, kind = ''): string {
   return `<g data-diagram-node="${esc(b.id)}" data-node-kind="${kind}"><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${focal ? 1.4 : 1}"${optional ? ' stroke-dasharray="4,3"' : ''}/>${b.tag ? `<text x="${b.x + 8}" y="${b.y + 14}" fill="${stroke}" font-size="7" font-family="${skin.fonts.mono}" letter-spacing="0.08em">${esc(b.tag.toUpperCase())}</text>` : ''}<text x="${cx}" y="${b.y + (b.tag ? 34 : 28)}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(b.label)}</text>${sublines.length ? `<text x="${cx}" y="${b.y + (b.tag ? 50 : 46)}" text-anchor="middle" fill="${skin.muted}" font-size="9" font-family="${skin.fonts.mono}">${sublines.map((line, i) => `<tspan x="${cx}" dy="${i === 0 ? 0 : 12}">${esc(line)}</tspan>`).join('')}</text>` : ''}</g>`;
 }
 
-function routedLinks(ir: DiagramIR, skin: Skin): string {
+function routedLinks(ir: DiagramIR, skin: Skin, slug: string): string {
   const { routes } = routeAll(ir);
   return ir.edges.map(e => {
     const route = routes.get(e.id);
     if (!route?.d) return '';
     const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-    const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+    const marker = `${slug}-${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
     const dash = e.style === 'dashed' || route.dashedTransit ? ' stroke-dasharray="4,3"' : '';
     const label = e.label ?? '';
     const mask = route.labelMask, textPos = route.labelTextPos;
@@ -40,7 +40,7 @@ function routedLinks(ir: DiagramIR, skin: Skin): string {
   }).join('');
 }
 
-function schemaLink(e: Link, nodes: Box[], skin: Skin, index: number): string {
+function schemaLink(e: Link, nodes: Box[], skin: Skin, index: number, slug: string): string {
   const s = nodes.find(n => n.id === e.source), t = nodes.find(n => n.id === e.target);
   if (!s || !t) return '';
   const sourceRows = (s.sublabel ?? '').split('\n').filter(Boolean);
@@ -78,7 +78,7 @@ function schemaLink(e: Link, nodes: Box[], skin: Skin, index: number): string {
     labelY = midY - 9;
   }
   const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-  const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+  const marker = `${slug}-${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
   const label = e.label ?? '';
   if (!horizontal && Math.abs(tx - sx) < 1) {
     labelX = sx + 12 + label.length * 3;
@@ -171,7 +171,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
   const parts: string[] = [
     `<title id="${titleId}">${esc(ir.meta.title)}</title>`,
     `<desc id="${descId}">${esc(ir.type)} diagram: ${esc(ir.meta.title)}. ${ns.length} editable items and ${es.length} relationships from the saved Diagram IR.</desc>`,
-    `<defs><marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="${skin.muted}"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="${skin.accent}"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="${skin.link}"/></marker></defs>`,
+    `<defs><marker id="${slug}-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="${skin.muted}"/></marker><marker id="${slug}-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="${skin.accent}"/></marker><marker id="${slug}-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0,8 3,0 6" fill="${skin.link}"/></marker></defs>`,
     `<rect width="${width}" height="${height}" fill="${skin.paper}"/>`,
     `<text x="40" y="36" fill="${skin.ink}" font-size="22" font-family="${skin.fonts.serif}">${esc(ir.meta.title)}</text>`,
   ];
@@ -190,7 +190,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
       const y = top + 50 + i * 42;
       const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
       const label = e.label ?? '';
-      parts.push(`<g data-sequence-message="${esc(e.id)}"><path d="M ${sx} ${y} H ${tx}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'})"/><rect x="${(sx + tx) / 2 - label.length * 3 - 4}" y="${y - 17}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${y - 8}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text></g>`);
+      parts.push(`<g data-sequence-message="${esc(e.id)}"><path d="M ${sx} ${y} H ${tx}" fill="none" stroke="${color}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${slug}-${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'})"/><rect x="${(sx + tx) / 2 - label.length * 3 - 4}" y="${y - 17}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${y - 8}" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text></g>`);
     });
   } else if (type === 'state-machine') {
     // State-machine grammar: start/end markers, state nodes, labeled transitions, self-loop.
@@ -204,14 +204,14 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
     // Start marker.
     if (start) {
       const sp = statePos(start);
-      parts.push(`<g data-state-start="true"><circle cx="${sp.x - 80}" cy="${sp.y}" r="6" fill="${skin.ink}"/><path d="M ${sp.x - 74} ${sp.y} H ${sp.x - 48}" fill="none" stroke="${skin.ink}" stroke-width="1.2" marker-end="url(#arrow)"/></g>`);
+      parts.push(`<g data-state-start="true"><circle cx="${sp.x - 80}" cy="${sp.y}" r="6" fill="${skin.ink}"/><path d="M ${sp.x - 74} ${sp.y} H ${sp.x - 48}" fill="none" stroke="${skin.ink}" stroke-width="1.2" marker-end="url(#${slug}-arrow)"/></g>`);
     }
     // Transitions (before nodes so node fills mask line ends).
     es.slice(0, 12).forEach(e => {
       const s = states.find(n => n.id === e.source), t = states.find(n => n.id === e.target);
       if (!s || !t) return;
       const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const marker = `${slug}-${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
       const label = e.label ?? '';
       if (s.id === t.id) {
         // Self-loop above the state.
@@ -254,7 +254,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
       if (!s || !t) return;
       const sLane = lanes.find(z => z.id === s.zone), tLane = lanes.find(z => z.id === t.zone);
       const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const marker = `${slug}-${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
       const label = e.label ?? '';
       const sx = s.x + s.w / 2, sy = s.y + s.h, tx = t.x + t.w / 2, ty = t.y;
       const crossLane = sLane && tLane && sLane.id !== tLane.id;
@@ -307,7 +307,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
       const sx = sp.x, sy = sp.y + 32, tx = tp.x, ty = tp.y - 32;
       const midY = (sy + ty) / 2;
       const d = `M ${sx} ${sy} V ${midY - 8} Q ${sx} ${midY} ${sx + 8} ${midY} H ${tx - 8} Q ${tx} ${midY} ${tx} ${midY + 8} V ${ty}`;
-      parts.push(`<g data-tree-edge="${esc(e.id)}"><path d="${d}" fill="none" stroke="${skin.muted}" stroke-width="1.2" marker-end="url(#arrow)"/></g>`);
+      parts.push(`<g data-tree-edge="${esc(e.id)}"><path d="${d}" fill="none" stroke="${skin.muted}" stroke-width="1.2" marker-end="url(#${slug}-arrow)"/></g>`);
     });
     // Nodes.
     nodes.forEach(n => {
@@ -355,7 +355,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
       const midY = (sy + ty) / 2;
       const d = `M ${sx} ${sy} V ${midY - 8} Q ${sx} ${midY} ${sx + 8} ${midY} H ${tx - 8} Q ${tx} ${midY} ${tx} ${midY + 8} V ${ty}`;
       const label = e.label ?? '';
-      parts.push(`<g data-org-edge="${esc(e.id)}"><path d="${d}" fill="none" stroke="${skin.muted}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#arrow)"/>${label ? `<rect x="${(sx + tx) / 2 - label.length * 3 - 4}" y="${midY - 18}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${midY - 9}" text-anchor="middle" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text>` : ''}</g>`);
+      parts.push(`<g data-org-edge="${esc(e.id)}"><path d="${d}" fill="none" stroke="${skin.muted}" stroke-width="1.2"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${slug}-arrow)"/>${label ? `<rect x="${(sx + tx) / 2 - label.length * 3 - 4}" y="${midY - 18}" width="${label.length * 6 + 8}" height="12" fill="${skin.paper}"/><text x="${(sx + tx) / 2}" y="${midY - 9}" text-anchor="middle" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text>` : ''}</g>`);
     });
     // Person cards with role labels.
     people.forEach(n => {
@@ -366,7 +366,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
   } else if (type === 'loop') {
     const stations = ns.filter(n => n.id !== 'memory').slice(0, 8), hub = ns.find(n => n.id === 'memory') ?? ns[ns.length - 1];
     const cx = 640, cy = 290, radius = 210;
-    parts.push(`<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="${skin.muted}" stroke-width="1.2" marker-end="url(#arrow)"/>`);
+    parts.push(`<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="${skin.muted}" stroke-width="1.2" marker-end="url(#${slug}-arrow)"/>`);
     stations.forEach((n, i) => {
       const a = -Math.PI / 2 + i * Math.PI * 2 / Math.max(1, stations.length), x = cx + Math.cos(a) * radius, y = cy + Math.sin(a) * radius;
       if (hub) parts.push(`<line x1="${x}" y1="${y}" x2="${hub.x + hub.w / 2}" y2="${hub.y + hub.h / 2}" stroke="${skin.soft}" stroke-dasharray="5,4"/>`);
@@ -383,7 +383,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
   } else if (type === 'fishbone') {
     const effect = ns.find(n => n.id === 'effect') ?? ns[ns.length - 1];
     const categories = ns.filter(n => n.id !== 'effect' && n.tag !== undefined && !['ROOT CAUSE'].includes(n.tag));
-    parts.push(`<line x1="80" y1="290" x2="${effect ? effect.x : 1100}" y2="290" stroke="${skin.ink}" stroke-width="1.2" marker-end="url(#arrow)"/>`);
+    parts.push(`<line x1="80" y1="290" x2="${effect ? effect.x : 1100}" y2="290" stroke="${skin.ink}" stroke-width="1.2" marker-end="url(#${slug}-arrow)"/>`);
     categories.slice(0, 5).forEach((n, i) => {
       const attach = 800 - i * 150, above = i % 2 === 0;
       parts.push(`<g data-fishbone-bone="${esc(n.id)}"><line x1="${attach}" y1="290" x2="${attach - 96}" y2="${above ? 122 : 458}" stroke="${n.role === 'focal' ? skin.accent : skin.muted}" stroke-width="1.2"/>${box({ ...n, x: attach - 200, y: above ? 58 : 458, w: 180, h: 64 }, skin, 'fishbone-category')}</g>`);
@@ -393,7 +393,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
   } else if (type === 'wardley') {
     parts.push(`<line x1="120" y1="80" x2="120" y2="480" stroke="${skin.ruleSolid}"/><line x1="120" y1="480" x2="1180" y2="480" stroke="${skin.ruleSolid}"/>${[400, 680, 960].map(x => `<line x1="${x}" y1="80" x2="${x}" y2="480" stroke="${skin.rule}" stroke-dasharray="4,4"/>`).join('')}<text x="120" y="68" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">VISIBLE TO USER</text><text x="120" y="504" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">INVISIBLE</text>${['GENESIS', 'CUSTOM-BUILT', 'PRODUCT', 'COMMODITY'].map((l, i) => `<text x="${260 + i * 280}" y="520" text-anchor="middle" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${l}</text>`).join('')}`);
     ns.slice(0, 9).forEach(n => parts.push(`<g data-wardley-component="${esc(n.id)}"><circle cx="${n.x + n.w / 2}" cy="${n.y + n.h / 2}" r="6" fill="${n.role === 'focal' ? skin.accentTint : skin.paper}" stroke="${n.role === 'focal' ? skin.accent : skin.ink}"/><text x="${n.x + n.w / 2}" y="${n.y + n.h / 2 - 14}" text-anchor="middle" fill="${skin.ink}" font-size="12" font-weight="600" font-family="${skin.fonts.sans}">${esc(n.label)}</text></g>`));
-    parts.push(routedLinks(ir, skin));
+    parts.push(routedLinks(ir, skin, slug));
   } else if (type === 'kanban') {
     const columns = ir.zones.length ? ir.zones : [{ id: 'columns', label: 'Board', x: 40, y: 80, w: 1160, h: 400 } as typeof ir.zones[number]];
     columns.slice(0, 5).forEach((z, i) => {
@@ -417,7 +417,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
     parts.push(`<line x1="40" y1="280" x2="1200" y2="280" stroke="${skin.accent}" stroke-width="1.5"/><text x="1200" y="270" text-anchor="end" fill="${skin.accent}" font-size="8" font-family="${skin.fonts.mono}">RELEASE CUT</text>`);
   } else if (type === 'db-schema' || type === 'er' || type === 'uml-class') {
     parts.push(zones);
-    es.forEach((e, i) => parts.push(schemaLink(e, ns.map(n => ({ ...n, h: Math.max(n.h, 64 + (n.sublabel ?? '').split('\n').filter(Boolean).length * 24) })), skin, i)));
+    es.forEach((e, i) => parts.push(schemaLink(e, ns.map(n => ({ ...n, h: Math.max(n.h, 64 + (n.sublabel ?? '').split('\n').filter(Boolean).length * 24) })), skin, i, slug)));
     ns.forEach(n => {
       const rows = (n.sublabel ?? '').split('\n').filter(Boolean);
       const h = Math.max(n.h, 64 + rows.length * 24);
@@ -442,7 +442,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
       const s = placed.find(b => b.id === e.source), t = placed.find(b => b.id === e.target);
       if (!s || !t) return;
       const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const marker = `${slug}-${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
       const sx = s.x + s.w, sy = s.y + s.h / 2, tx = t.x, ty = t.y + t.h / 2;
       const midX = sx + Math.max(24, (tx - sx) / 2);
       const d = tx >= sx ? `M ${sx} ${sy} H ${midX - 8} Q ${midX} ${sy} ${midX} ${sy + 8} V ${ty - 8} Q ${midX} ${ty} ${midX + 8} ${ty} H ${tx}` : `M ${sx} ${sy} V ${sy + 40} H ${tx - 40} V ${ty}`;
@@ -460,7 +460,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
       if (!source || !target) return;
       const sx = source.x + source.w / 2, tx = target.x + target.w / 2;
       const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const marker = `${slug}-${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
       const label = (e.label ?? '').toUpperCase();
       const midX = (sx + tx) / 2;
       parts.push(`<g data-medallion-promotion="${esc(e.id)}"><path d="M ${sx} ${tierY} C ${sx} 40, ${tx} 40, ${tx} ${tierY}" fill="none" stroke="${color}" stroke-width="1.4"${e.style === 'dashed' ? ' stroke-dasharray="4,3"' : ''} marker-end="url(#${marker})"/>${label ? `<text x="${midX}" y="80" text-anchor="middle" fill="${color}" font-size="8" font-family="${skin.fonts.mono}">${esc(label)}</text>` : ''}</g>`);
@@ -470,18 +470,18 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
   } else if (type === 'dp-integration') {
     parts.push(`<g data-dp-integration="sources-platform-consumers">`);
     parts.push(zones);
-    parts.push(`<g data-dp-integration-links>${routedLinks(ir, skin)}</g>`);
+    parts.push(`<g data-dp-integration-links>${routedLinks(ir, skin, slug)}</g>`);
     ns.forEach(n => parts.push(box(n, skin, n.zone === 'platform' ? 'integration-platform' : 'integration-endpoint')));
     parts.push(`</g>`);
   } else if (type === 'deployment') {
     parts.push(`<g data-deployment="production">`);
     parts.push(zones);
-    parts.push(`<g data-deployment-links>${routedLinks(ir, skin)}</g>`);
+    parts.push(`<g data-deployment-links>${routedLinks(ir, skin, slug)}</g>`);
     ns.forEach(n => parts.push(box(n, skin, 'deployment-node')));
     parts.push(`</g>`);
   } else if (type === 'dependency') {
     parts.push(`<g data-dependency="ranked-graph">`);
-    parts.push(`<g data-dependency-edges>${routedLinks(ir, skin)}</g>`);
+    parts.push(`<g data-dependency-edges>${routedLinks(ir, skin, slug)}</g>`);
     ns.forEach(n => {
       const dependents = es.filter(e => e.target === n.id).length;
       parts.push(`<g data-dependency-node="${esc(n.id)}">${box(n, skin, 'dependency-node')}<text x="${n.x + n.w - 8}" y="${n.y + 14}" text-anchor="end" fill="${skin.muted}" font-size="8" font-family="${skin.fonts.mono}">${dependents} in</text></g>`);
@@ -517,7 +517,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
       const tx = startX + ti * (chevronW + gap);
       const sy = y + chevronH / 2, ty = y + chevronH / 2;
       const color = e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
-      const marker = e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow';
+      const marker = `${slug}-${e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
       const label = (e.label ?? '').toUpperCase();
       const midX = (sx + tx) / 2;
       const d = tx > sx
@@ -528,7 +528,7 @@ export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
     parts.push(`</g>`);
   } else {
     parts.push(zones);
-    parts.push(routedLinks(ir, skin));
+    parts.push(routedLinks(ir, skin, slug));
     ns.forEach(n => parts.push(box(n, skin)));
   }
   if (!ns.length && !['sequence', 'timeline', 'quadrant', 'loop', 'layer-stack', 'gantt', 'fishbone', 'wardley', 'kanban', 'user-journey', 'story-map', 'dp-security-matrix'].includes(type)) {

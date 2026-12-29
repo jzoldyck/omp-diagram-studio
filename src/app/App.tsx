@@ -882,7 +882,7 @@ export function App() {
       {/* canvas + drawer */}
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
         {isChartType(ir.type) ? <ChartPreview ir={ir} /> : isGraphBackedType(ir.type) && !['architecture', 'flowchart', 'nested'].includes(ir.type) ? <TypePreview ir={ir} /> : (
-          <Canvas ir={ir} onChange={mutate} selection={selection} onSelect={setSelection} theme={theme}
+          <Canvas ir={ir} slug={linkedHtml?.diagramId ?? 'canvas'} onChange={mutate} selection={selection} onSelect={setSelection} theme={theme}
             renameTrigger={renameTrigger} onRenameDone={() => setRenameTrigger(null)} highlight={highlight} />
         )}
         {showOmp && (

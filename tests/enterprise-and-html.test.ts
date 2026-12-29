@@ -84,8 +84,8 @@ describe('Nested architecture IR + ops', () => {
     expect(verifyGeometry(ir, routes)).toEqual([]);
 
     const { svg } = renderSVG(ir, { forExport: true });
-    expect(svg).toContain('marker-start="url(#arrow-link-start)"');
-    expect(svg).toContain('marker-end="url(#arrow-link)"');
+    expect(svg).toContain('marker-start="url(#container-edge-test-arrow-link-start)"');
+    expect(svg).toContain('marker-end="url(#container-edge-test-arrow-link)"');
     expect(svg).toContain('ns-events');
     expect(svg).toContain('LEGEND');
   });
