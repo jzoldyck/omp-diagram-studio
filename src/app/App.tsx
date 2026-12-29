@@ -883,7 +883,7 @@ export function App() {
               {{ left: 'LEFT', hcenter: 'H CENTER', right: 'RIGHT', top: 'TOP', vcenter: 'V CENTER', bottom: 'BOTTOM' }[mode]}
             </button>
           ))}
-          <button data-testid="auto-fit-btn" onClick={doAutoFit} style={{ fontFamily: mono, fontSize: 9, color: muted, background: 'transparent', border: `1px solid ${rule}`, borderRadius: 4, padding: '3px 6px', cursor: 'pointer' }}>EQUAL SIZE + FIT ZONE</button>
+          <button data-testid="auto-fit-btn" onClick={doAutoFit} title="Compact selected siblings to equal one-line text size, arrange by zone direction, and fit parent zone" style={{ fontFamily: mono, fontSize: 9, color: muted, background: 'transparent', border: `1px solid ${rule}`, borderRadius: 4, padding: '3px 6px', cursor: 'pointer' }}>EQUAL SIZE + FIT ZONE</button>
         </div>}
         {editableCanvas && <InspectorBar
         ir={ir}

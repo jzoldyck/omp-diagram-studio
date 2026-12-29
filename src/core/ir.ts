@@ -1029,7 +1029,7 @@ export function invertOps(before: DiagramIR, applied: GraphOp[]): GraphOp[] {
       }
       case 'resize_node': {
         const n = before.nodes.find(n => n.id === op.id);
-        if (n) inv.push({ op: 'resize_node', id: op.id, x: n.x, y: n.y, w: n.w, h: n.h });
+        if (n) inv.push({ op: 'update_node', id: op.id, x: n.x, y: n.y, w: n.w, h: n.h, pinned: n.pinned });
         break;
       }
       case 'update_node': {

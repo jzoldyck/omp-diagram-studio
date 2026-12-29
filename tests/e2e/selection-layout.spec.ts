@@ -29,19 +29,40 @@ async function main() {
   page.on('pageerror', e => errors.push(String(e)));
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
 
-  const load = async () => {
+  const loadIr = async (ir: Record<string, unknown>, firstNodeId = 'a') => {
     rmSync(FILE, { force: true });
-    writeFileSync(FILE, JSON.stringify(fixture()));
+    writeFileSync(FILE, JSON.stringify(ir));
     await page.goto(`${BASE}?file=${encodeURIComponent(FILE)}`);
-    await page.waitForSelector('[data-testid="node-a"]');
+    await page.waitForSelector(`[data-testid="node-${firstNodeId}"]`);
   };
-  const box = async (id: string) => {
-    const value = await page.getByTestId(`node-${id}`).boundingBox();
-    assert(value, `missing node ${id}`);
-    return value;
+  const load = async () => loadIr(fixture(), 'a');
+  const textFitFixture = (layoutDirection?: 'horizontal' | 'vertical') => ({
+    version: 1,
+    type: 'architecture',
+    meta: { title: 'Text-aware auto-fit', theme: 'light', skin: 'default', detail: 'balanced' },
+    zones: [
+      { id: 'svc', label: 'Platform Services', x: 80, y: 80, w: 860, h: 520, ...(layoutDirection ? { layoutDirection } : {}) },
+    ],
+    nodes: [
+      { id: 'gw', label: 'Authentication Gateway', sublabel: 'TLS 1.3 · edge', role: 'backend', x: 140, y: 140, w: 280, h: 120, pinned: false, zone: 'svc' },
+      { id: 'ord', label: 'Order Processing Service', sublabel: 'gRPC · primary-cluster.internal', role: 'backend', x: 460, y: 260, w: 300, h: 140, pinned: false, zone: 'svc' },
+      { id: 'cache', label: 'Cache', sublabel: 'redis', role: 'store', x: 200, y: 380, w: 220, h: 100, pinned: false, zone: 'svc' },
+    ],
+    edges: [],
+  });
+  const selectZone = async (id: string, additive = false) => {
+    const target = page.getByTestId(`zone-${id}`).locator('rect').nth(1);
+    const b = await target.boundingBox();
+    assert(b, `missing selectable zone ${id}`);
+    if (additive) await page.keyboard.down('Shift');
+    await page.mouse.move(b.x + b.width / 2, b.y + Math.min(12, b.height / 2));
+    await page.mouse.down();
+    await page.mouse.up();
+    if (additive) await page.keyboard.up('Shift');
   };
   const select = async (id: string, additive = false) => {
-    const target = id === 'group' ? page.getByTestId(`zone-${id}`).locator('rect').nth(1) : page.getByTestId(`node-${id}`);
+    if (id === 'group' || id === 'svc') return selectZone(id, additive);
+    const target = page.getByTestId(`node-${id}`);
     const b = await target.boundingBox();
     assert(b, `missing selectable element ${id}`);
     if (additive) await page.keyboard.down('Shift');
@@ -49,6 +70,44 @@ async function main() {
     await page.mouse.down();
     await page.mouse.up();
     if (additive) await page.keyboard.up('Shift');
+  };
+  const verifyOneLineSvgFit = async (id: string, expectedLabel: string, expectedSublabel?: string) => {
+    const info = await page.getByTestId(`node-${id}`).evaluate(group => {
+      const rect = group.querySelector('rect')!;
+      const box = {
+        x: Number(rect.getAttribute('x')),
+        y: Number(rect.getAttribute('y')),
+        w: Number(rect.getAttribute('width')),
+        h: Number(rect.getAttribute('height')),
+      };
+      const texts = [...group.querySelectorAll('text')]
+        .filter(t => t.textContent !== '◉')
+        .map(t => {
+          const bbox = (t as SVGTextElement).getBBox();
+          return {
+            text: t.textContent ?? '',
+            tspans: t.querySelectorAll('tspan').length,
+            x: bbox.x,
+            y: bbox.y,
+            w: bbox.width,
+            h: bbox.height,
+          };
+        });
+      return { box, texts };
+    });
+    assert.equal(info.texts.length, expectedSublabel ? 2 : 1, `${id} renders exact label/sublabel lines`);
+    assert.equal(info.texts[0].text, expectedLabel, `${id} label text preserved`);
+    assert.equal(info.texts[0].tspans, 1, `${id} label stays on one line`);
+    if (expectedSublabel) {
+      assert.equal(info.texts[1].text, expectedSublabel, `${id} sublabel text preserved`);
+      assert.equal(info.texts[1].tspans, 0, `${id} sublabel stays on one line`);
+    }
+    for (const t of info.texts) {
+      assert(t.x >= info.box.x + 2, `${id} text "${t.text}" left edge fits inside box (${t.x} >= ${info.box.x + 2})`);
+      assert(t.x + t.w <= info.box.x + info.box.w - 2, `${id} text "${t.text}" right edge fits inside box (${t.x + t.w} <= ${info.box.x + info.box.w - 2})`);
+      assert(t.y >= info.box.y + 1, `${id} text "${t.text}" top edge fits inside box (${t.y} >= ${info.box.y + 1})`);
+      assert(t.y + t.h <= info.box.y + info.box.h - 1, `${id} text "${t.text}" bottom edge fits inside box (${t.y + t.h} <= ${info.box.y + info.box.h - 1})`);
+    }
   };
   const dimensions = async (id: string) => page.getByTestId(`node-${id}`).locator('rect').first().evaluate(el => ({
     x: Number(el.getAttribute('x')), y: Number(el.getAttribute('y')),
@@ -98,15 +157,100 @@ async function main() {
   const fitted = await currentIr();
   const a = await dimensions('a');
   const b = await dimensions('b');
+  const groupAfterFit = fitted.zones.find((z: { id: string }) => z.id === 'group');
+  assert.equal(a.w, 64, 'short-label auto-fit shrinks to minimum node width');
+  assert.equal(a.h, 32, 'short-label auto-fit shrinks to minimum node height');
   assert.equal(a.w, b.w, 'auto-fit equal widths');
   assert.equal(a.h, b.h, 'auto-fit equal heights');
+  assert.equal(a.x, groupAfterFit.x + 16, 'auto-fit aligns left edge to parent zone');
+  assert.equal(a.y, groupAfterFit.y + 32, 'auto-fit aligns top edge below zone header');
   assert.equal(a.x, b.x, 'auto-fit aligns column');
   assert.equal(a.y + a.h + 16, b.y, 'auto-fit arranges vertically');
+  assert.equal(groupAfterFit.x, 80, 'parent zone stays anchored horizontally');
+  assert.equal(groupAfterFit.y, 80, 'parent zone stays anchored vertically');
+  assert(await page.getByTestId('multi-selection-bar').isVisible(), 'selection preserved after auto-fit');
+  // Second auto-fit click is a true no-op (creates no history)
+  await click('auto-fit-btn');
+  assert.deepEqual(await currentIr(), fitted, 'repeat auto-fit is a no-op');
   await click('undo-btn');
   assert.deepEqual(await currentIr(), fixture(), 'auto-fit undo restores exact IR');
   await click('redo-btn');
   assert.deepEqual(await currentIr(), fitted, 'auto-fit redo restores exact IR');
   await page.screenshot({ path: 'screenshots/selection-auto-fit.png' });
+
+  // Text-aware compact auto-fit in BOTH vertical and horizontal zone layouts
+  const initialTextIr = textFitFixture();
+  await loadIr(initialTextIr, 'gw');
+  await select('gw');
+  await select('ord', true);
+  await select('cache', true);
+  await page.getByTestId('multi-selection-bar').waitFor();
+  await click('auto-fit-btn');
+  const verticalFitted = await currentIr();
+  const vZone = verticalFitted.zones.find((z: { id: string }) => z.id === 'svc');
+  const vNodes = ['gw', 'ord', 'cache'].map(id => verticalFitted.nodes.find((n: { id: string }) => n.id === id));
+  assert.equal(vNodes[0].w, vNodes[1].w, 'vertical text auto-fit equal widths (1-2)');
+  assert.equal(vNodes[1].w, vNodes[2].w, 'vertical text auto-fit equal widths (2-3)');
+  assert.equal(vNodes[0].h, vNodes[1].h, 'vertical text auto-fit equal heights (1-2)');
+  assert.equal(vNodes[1].h, vNodes[2].h, 'vertical text auto-fit equal heights (2-3)');
+  assert(vNodes[0].w < 300 && vNodes[0].h < 100, `vertical text auto-fit shrinks oversized boxes (got ${vNodes[0].w}x${vNodes[0].h})`);
+  assert.equal(vZone.x, 80, 'vertical zone x anchored');
+  assert.equal(vZone.y, 80, 'vertical zone y anchored');
+  assert.equal(vZone.w, vNodes[0].w + 32, 'vertical zone width fits children');
+  assert.equal(vZone.h, vNodes[0].h * 3 + 32 + 48, 'vertical zone height fits children');
+  for (let i = 0; i < vNodes.length; i++) {
+    assert.equal(vNodes[i].x, vZone.x + 16, `vertical child ${vNodes[i].id} x aligned to parent zone`);
+    assert.equal(vNodes[i].y, vZone.y + 32 + i * (vNodes[0].h + 16), `vertical child ${vNodes[i].id} y stacked cleanly`);
+  }
+  await verifyOneLineSvgFit('gw', 'Authentication Gateway', 'TLS 1.3 · edge');
+  await verifyOneLineSvgFit('ord', 'Order Processing Service', 'gRPC · primary-cluster.internal');
+  await verifyOneLineSvgFit('cache', 'Cache', 'redis');
+  assert(await page.getByTestId('multi-selection-bar').isVisible(), 'selection preserved after vertical text auto-fit');
+  await click('auto-fit-btn');
+  assert.deepEqual(await currentIr(), verticalFitted, 'repeat vertical auto-fit is a no-op');
+  await click('undo-btn');
+  assert.deepEqual(await currentIr(), initialTextIr, 'vertical text auto-fit undo restores exact IR');
+  await click('redo-btn');
+  assert.deepEqual(await currentIr(), verticalFitted, 'vertical text auto-fit redo restores exact IR');
+  await page.screenshot({ path: 'screenshots/selection-auto-fit-vertical.png' });
+
+  // Switch zone to horizontal via InspectorBar, then run EQUAL SIZE + FIT ZONE
+  await select('svc');
+  await page.getByTestId('zone-layout-direction').selectOption('horizontal');
+  await page.waitForTimeout(600);
+  const beforeHorizontalFit = await currentIr();
+  assert.equal(beforeHorizontalFit.zones[0].layoutDirection, 'horizontal');
+  await select('gw');
+  await select('ord', true);
+  await select('cache', true);
+  await page.getByTestId('multi-selection-bar').waitFor();
+  await click('auto-fit-btn');
+  const horizontalFitted = await currentIr();
+  const hZone = horizontalFitted.zones.find((z: { id: string }) => z.id === 'svc');
+  const hNodes = ['gw', 'ord', 'cache'].map(id => horizontalFitted.nodes.find((n: { id: string }) => n.id === id));
+  assert.equal(hNodes[0].w, hNodes[1].w, 'horizontal text auto-fit equal widths (1-2)');
+  assert.equal(hNodes[1].w, hNodes[2].w, 'horizontal text auto-fit equal widths (2-3)');
+  assert.equal(hNodes[0].h, hNodes[1].h, 'horizontal text auto-fit equal heights (1-2)');
+  assert.equal(hNodes[1].h, hNodes[2].h, 'horizontal text auto-fit equal heights (2-3)');
+  assert.equal(hZone.x, 80, 'horizontal zone x anchored');
+  assert.equal(hZone.y, 80, 'horizontal zone y anchored');
+  assert.equal(hZone.w, hNodes[0].w * 3 + 32 + 32, 'horizontal zone width fits children');
+  assert.equal(hZone.h, hNodes[0].h + 48, 'horizontal zone height fits children');
+  for (let i = 0; i < hNodes.length; i++) {
+    assert.equal(hNodes[i].x, hZone.x + 16 + i * (hNodes[0].w + 16), `horizontal child ${hNodes[i].id} x arranged left-to-right`);
+    assert.equal(hNodes[i].y, hZone.y + 32, `horizontal child ${hNodes[i].id} y aligned below zone header`);
+  }
+  await verifyOneLineSvgFit('gw', 'Authentication Gateway', 'TLS 1.3 · edge');
+  await verifyOneLineSvgFit('ord', 'Order Processing Service', 'gRPC · primary-cluster.internal');
+  await verifyOneLineSvgFit('cache', 'Cache', 'redis');
+  assert(await page.getByTestId('multi-selection-bar').isVisible(), 'selection preserved after horizontal text auto-fit');
+  await click('auto-fit-btn');
+  assert.deepEqual(await currentIr(), horizontalFitted, 'repeat horizontal auto-fit is a no-op');
+  await click('undo-btn');
+  assert.deepEqual(await currentIr(), beforeHorizontalFit, 'horizontal text auto-fit undo restores exact IR');
+  await click('redo-btn');
+  assert.deepEqual(await currentIr(), horizontalFitted, 'horizontal text auto-fit redo restores exact IR');
+  await page.screenshot({ path: 'screenshots/selection-auto-fit-horizontal.png' });
 
   await load();
   await selectBoth();

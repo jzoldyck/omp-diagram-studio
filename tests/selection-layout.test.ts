@@ -1,14 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { applyOps, emptyIR, invertOps, type DiagramIR, type NodeIR, type ZoneIR } from '../src/core/ir';
+import {
+  applyOps, computeNodeTypography, emptyIR, invertOps,
+  MIN_NODE_H, MIN_NODE_W, MIN_ZONE_W,
+  type DiagramIR, type NodeIR, type ZoneIR,
+} from '../src/core/ir';
 import { validatePatch } from '../src/core/omp-bridge';
 import { alignSelection, autoFitSelection, repositionSelectedChildren, type SelectionEntity } from '../src/app/selection-layout';
 
-function node(id: string, x: number, y: number, w = 100, h = 60, zone: string | null = null): NodeIR {
-  return { id, label: id, role: 'backend', x, y, w, h, pinned: false, zone };
+function node(
+  id: string, x: number, y: number, w = 100, h = 60, zone: string | null = null,
+  extra: Partial<NodeIR> = {},
+): NodeIR {
+  return { id, label: id, role: 'backend', x, y, w, h, pinned: false, zone, ...extra };
 }
 
-function zone(id: string, x: number, y: number, w = 500, h = 400, parent: string | null = null): ZoneIR {
-  return { id, label: id, x, y, w, h, parent };
+function zone(
+  id: string, x: number, y: number, w = 500, h = 400, parent: string | null = null,
+  extra: Partial<ZoneIR> = {},
+): ZoneIR {
+  return { id, label: id, x, y, w, h, parent, ...extra };
 }
 
 function diagram(nodes: NodeIR[], zones: ZoneIR[] = []): DiagramIR {
@@ -127,30 +137,196 @@ describe('zone child layout direction and resize', () => {
 });
 
 describe('multi-select auto-fit inside a parent zone', () => {
-  it('equalizes selected nodes, arranges them, and fits the parent zone', () => {
+  it('shrinks oversized short-label siblings to compact minimum size, aligns to parent zone, and fits vertical layout', () => {
     const before = diagram(
-      [node('a', 120, 140, 100, 60, 'group'), node('b', 260, 220, 180, 100, 'group'), node('other', 400, 300, 60, 40, 'group')],
+      [
+        node('a', 120, 140, 100, 60, 'group', { label: 'A' }),
+        node('b', 260, 220, 180, 100, 'group', { label: 'B' }),
+        node('other', 400, 300, 60, 40, 'group', { label: 'Other' }),
+      ],
       [zone('group', 80, 80, 500, 400)],
     );
     const ops = autoFitSelection(before, ['a', 'b']);
-    const result = applyOps(before, ops).ir;
+    const applied = applyOps(before, ops);
+    const result = applied.ir;
     const a = result.nodes.find(n => n.id === 'a')!;
     const b = result.nodes.find(n => n.id === 'b')!;
     const group = result.zones[0];
-    expect(a.w).toBe(b.w);
-    expect(a.h).toBe(b.h);
-    expect(a.y + a.h + 16).toBe(b.y);
-    expect(a.x).toBe(b.x);
-    expect(group.x).toBeLessThanOrEqual(a.x);
-    expect(group.y).toBeLessThanOrEqual(a.y);
-    expect(group.x + group.w).toBeGreaterThanOrEqual(b.x + b.w);
-    expect(group.y + group.h).toBeGreaterThanOrEqual(b.y + b.h);
+    expect(a.w).toBe(MIN_NODE_W);
+    expect(a.h).toBe(MIN_NODE_H);
+    expect(b.w).toBe(MIN_NODE_W);
+    expect(b.h).toBe(MIN_NODE_H);
+    expect(a.x).toBe(group.x + 16);
+    expect(a.y).toBe(group.y + 32);
+    expect(b.x).toBe(group.x + 16);
+    expect(b.y).toBe(a.y + a.h + 16);
+    expect(group.x).toBe(80);
+    expect(group.y).toBe(80);
     expect(result.nodes.find(n => n.id === 'other')).toEqual(before.nodes[2]);
+    // Exact undo/redo via invertOps
+    const undone = applyOps(result, invertOps(before, applied.applied)).ir;
+    expect(undone).toEqual(before);
+    expect(applyOps(undone, applied.applied).ir).toEqual(result);
+    // Second run is a true no-op
+    expect(autoFitSelection(result, ['a', 'b'])).toEqual([]);
   });
 
-  it('does nothing for nodes without one common parent', () => {
-    const before = diagram([node('a', 100, 100, 100, 60, 'one'), node('b', 200, 200, 100, 60, 'two')], [zone('one', 80, 80), zone('two', 300, 300)]);
-    expect(autoFitSelection(before, ['a', 'b'])).toEqual([]);
+  it('lays out selected children horizontally and aligns them to the parent zone when layoutDirection is horizontal', () => {
+    const before: DiagramIR = {
+      ...diagram(
+        [
+          node('b', 340, 240, 220, 108, 'group', { label: 'Order Service', sublabel: 'gRPC · TLS 1.3' }),
+          node('a', 140, 180, 160, 80, 'group', { label: 'API Gateway', sublabel: 'edge' }),
+        ],
+        [zone('group', 80, 80, 640, 400, null, { layoutDirection: 'horizontal' })],
+      ),
+      edges: [{ id: 'e1', source: 'a', target: 'b', style: 'default', sourceDir: 'auto', targetDir: 'auto' }],
+    };
+    const ops = autoFitSelection(before, ['a', 'b']);
+    const applied = applyOps(before, ops);
+    const result = applied.ir;
+    const a = result.nodes.find(n => n.id === 'a')!;
+    const b = result.nodes.find(n => n.id === 'b')!;
+    const group = result.zones[0];
+
+    expect(a.w).toBe(b.w);
+    expect(a.h).toBe(b.h);
+    expect(a.w).toBeLessThan(220);
+    expect(a.h).toBeLessThan(80);
+    // Ordered left-to-right by x and aligned to parent zone inner origin
+    expect(group.x).toBe(80);
+    expect(group.y).toBe(80);
+    expect(a.x).toBe(group.x + 16);
+    expect(a.y).toBe(group.y + 32);
+    expect(b.x).toBe(a.x + a.w + 16);
+    expect(b.y).toBe(group.y + 32);
+    // Parent zone tightly wraps horizontal group on all four sides
+    expect(group.w).toBe(a.w * 2 + 16 + 32);
+    expect(group.h).toBe(a.h + 48);
+    expect(result.edges).toEqual(before.edges);
+    // Labels and sublabels stay on one line without modifying text
+    for (const n of [a, b]) {
+      const typo = computeNodeTypography(n);
+      expect(typo.labelLines).toEqual([n.label]);
+      expect(typo.subLines).toEqual([n.sublabel!]);
+    }
+    // No-op on repeat and exact undo/redo
+    expect(autoFitSelection(result, ['a', 'b'])).toEqual([]);
+    const undone = applyOps(result, invertOps(before, applied.applied)).ir;
+    expect(undone).toEqual(before);
+    expect(applyOps(undone, applied.applied).ir).toEqual(result);
+  });
+
+  it('preserves unselected siblings and nested zones during horizontal auto-fit', () => {
+    const before = diagram(
+      [
+        node('a', 120, 152, 160, 80, 'group', { label: 'Auth', sublabel: 'oidc' }),
+        node('b', 300, 252, 200, 100, 'group', { label: 'Billing', sublabel: 'stripe' }),
+        node('other', 440, 352, 80, 40, 'group', { label: 'Other' }),
+        node('nested-node', 420, 320, 80, 40, 'nested', { label: 'Nested node' }),
+      ],
+      [
+        zone('group', 80, 80, 640, 448, null, { layoutDirection: 'horizontal' }),
+        zone('nested', 400, 280, 200, 140, 'group'),
+      ],
+    );
+    const ops = autoFitSelection(before, ['a', 'b']);
+    const applied = applyOps(before, ops);
+    const result = applied.ir;
+    const a = result.nodes.find(n => n.id === 'a')!;
+    const b = result.nodes.find(n => n.id === 'b')!;
+    const group = result.zones.find(z => z.id === 'group')!;
+
+    expect(a.w).toBe(b.w);
+    expect(a.h).toBe(b.h);
+    expect(a.x).toBe(group.x + 16);
+    expect(a.y).toBe(group.y + 32);
+    expect(b.x).toBe(a.x + a.w + 16);
+    expect(b.y).toBe(group.y + 32);
+    expect(result.nodes.find(n => n.id === 'other')).toEqual(before.nodes[2]);
+    expect(result.nodes.find(n => n.id === 'nested-node')).toEqual(before.nodes[3]);
+    expect(result.zones.find(z => z.id === 'nested')).toEqual(before.zones[1]);
+    expect(autoFitSelection(result, ['a', 'b'])).toEqual([]);
+    expect(applyOps(result, invertOps(before, applied.applied)).ir).toEqual(before);
+  });
+
+  it('keeps long labels, long sublabels, explicit fontSize, icons, and tags on one line without wrapping or truncating', () => {
+    const longLabel = 'Distributed Transaction Coordinator & Orchestration Engine';
+    const longSub = 'primary-replica-cluster.us-east-1.internal';
+    const before = diagram(
+      [
+        node('n1', 120, 140, 140, 60, 'group', { label: longLabel, sublabel: 'v2' }),
+        node('n2', 300, 240, 140, 60, 'group', { label: 'Cache', sublabel: longSub, icon: 'database', tag: 'CORE' }),
+      ],
+      [zone('group', 60, 60, 320, 240)],
+    );
+    const ops = autoFitSelection(before, ['n1', 'n2']);
+    const result = applyOps(before, ops).ir;
+    const n1 = result.nodes.find(n => n.id === 'n1')!;
+    const n2 = result.nodes.find(n => n.id === 'n2')!;
+    const group = result.zones[0];
+
+    expect(n1.w).toBe(n2.w);
+    expect(n1.h).toBe(n2.h);
+    expect(n1.label).toBe(longLabel);
+    expect(n2.sublabel).toBe(longSub);
+    expect(n1.w).toBeGreaterThan(360);
+    for (const n of [n1, n2]) {
+      const typo = computeNodeTypography(n);
+      expect(typo.labelLines).toEqual([n.label]);
+      expect(typo.subLines).toEqual([n.sublabel!]);
+    }
+    expect(group.x).toBe(60);
+    expect(group.y).toBe(60);
+    expect(group.w).toBe(Math.max(MIN_ZONE_W, n1.w + 32));
+    expect(group.h).toBe(n1.h * 2 + 16 + 48);
+  });
+
+  it('respects explicit fontSize, multi-line sublabels, and custom text width measurements', () => {
+    const before = diagram(
+      [
+        node('n1', 120, 140, 240, 120, 'group', { label: 'Gateway', fontSize: 18 }),
+        node('n2', 200, 260, 240, 120, 'group', { label: 'Worker', sublabel: 'line-one\nline-two', align: 'left' }),
+      ],
+      [zone('group', 80, 80, 500, 400)],
+    );
+    const ops = autoFitSelection(before, ['n1', 'n2'], (text, fontSize) => Math.ceil(text.length * fontSize * 0.72));
+    const result = applyOps(before, ops).ir;
+    const n1 = result.nodes.find(n => n.id === 'n1')!;
+    const n2 = result.nodes.find(n => n.id === 'n2')!;
+    expect(n1.w).toBe(n2.w);
+    expect(n1.h).toBe(n2.h);
+    expect(computeNodeTypography(n1).labelLines).toEqual(['Gateway']);
+    expect(computeNodeTypography(n2).labelLines).toEqual(['Worker']);
+    expect(computeNodeTypography(n2).subLines).toEqual(['line-one', 'line-two']);
+    expect(n1.h).toBeGreaterThanOrEqual(56);
+    expect(n1.h).toBeLessThan(120);
+    expect(n1.w).toBeGreaterThanOrEqual(Math.ceil('Gateway'.length * 18 * 0.72) + 24);
+    expect(n1.w).toBeLessThan(240);
+  });
+
+  it('accepts parent zone included in selection and rejects mixed zoned/unzoned or multi-zone selections', () => {
+    const mixed = diagram(
+      [node('a', 100, 100, 100, 60, 'one'), node('b', 200, 200, 100, 60, null)],
+      [zone('one', 80, 80)],
+    );
+    expect(autoFitSelection(mixed, ['a', 'b'])).toEqual([]);
+
+    const twoZones = diagram(
+      [node('a', 100, 100, 100, 60, 'one'), node('b', 200, 200, 100, 60, 'two')],
+      [zone('one', 80, 80), zone('two', 300, 300)],
+    );
+    expect(autoFitSelection(twoZones, ['a', 'b'])).toEqual([]);
+
+    const withParentSelected = diagram(
+      [node('a', 120, 140, 140, 80, 'group'), node('b', 260, 220, 160, 90, 'group')],
+      [zone('group', 80, 80, 500, 400, null, { layoutDirection: 'horizontal' })],
+    );
+    const ops = autoFitSelection(withParentSelected, ['group', 'a', 'b']);
+    expect(ops.length).toBeGreaterThan(0);
+    const result = applyOps(withParentSelected, ops).ir;
+    expect(result.nodes[0].y).toBe(result.nodes[1].y);
+    expect(result.nodes[0].x).toBe(result.zones[0].x + 16);
   });
 
   it('does nothing for fewer than two selected nodes', () => {
