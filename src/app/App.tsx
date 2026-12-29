@@ -65,6 +65,7 @@ export function App() {
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [toast, setToast] = useState('');
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const irRef = useRef<DiagramIR>(ir);
   irRef.current = ir;
@@ -90,7 +91,7 @@ export function App() {
         headers: { 'Content-Type': 'application/json' },
         body: serialized,
       })
-        .then(() => { serverSyncRef.current = serialized; })
+        .then(() => { serverSyncRef.current = serialized; setLastSavedAt(Date.now()); })
         .catch(() => { /* offline */ })
         .finally(() => { saveInFlight.current = false; });
     }, SAVE_DEBOUNCE_MS);
@@ -291,6 +292,7 @@ export function App() {
         });
         const data = await res.json() as { saved?: string; bytes?: number; error?: string };
         if (!res.ok) { setToast(`save HTML failed: ${data.error ?? res.status}`); return; }
+        setLastSavedAt(Date.now());
         setToast(`saved back to ${data.saved} (${data.bytes} bytes)`);
       } catch (e) {
         setToast(`save HTML failed: ${(e as Error).message}`);
@@ -730,6 +732,11 @@ export function App() {
         <select id="diagram-type" data-testid="diagram-type" value={ir.type} onChange={e => changeType(e.target.value as DiagramType)} style={{ fontFamily: mono, fontSize: 9, color: ink, background: paper, border: `1px solid ${rule}`, borderRadius: 4, padding: '3px 5px', maxWidth: 150 }}>
           {DIAGRAM_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
         </select>
+        {lastSavedAt !== null && (
+          <span data-testid="saved-at" title={`Last saved ${new Date(lastSavedAt).toLocaleString()}`} style={{ fontFamily: mono, fontSize: 9, color: muted, marginLeft: 8, whiteSpace: 'nowrap' }}>
+            Saved {new Date(lastSavedAt).toLocaleTimeString()}
+          </span>
+        )}
         <span style={{ flex: 1 }} />
         {!isChartType(ir.type) && !isGraphBackedType(ir.type) && toolbarBtn('+ ZONE', () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined), 'add-zone-btn')}
         {!isChartType(ir.type) && !isGraphBackedType(ir.type) && toolbarBtn('TIDY', doTidy, 'tidy-btn')}
