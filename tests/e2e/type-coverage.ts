@@ -89,6 +89,16 @@ try {
   assert.equal(await verticalSvg.locator('[data-diagram-zone="public"]').count(), 1);
   const children = await verticalSvg.locator(':scope > *').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-schema-edge') ?? node.getAttribute('data-schema-table') ?? node.tagName));
   assert.ok(children.indexOf('customer-fk') < children.indexOf('customers'));
+  const ordersFills = await verticalSvg.locator('[data-schema-table="orders"] > rect').evaluateAll(rects => rects.map(rect => getComputedStyle(rect).fill));
+  assert.deepEqual(ordersFills, ['rgb(245, 245, 245)', 'rgb(245, 245, 245)']);
+  const coveredStroke = await verticalSvg.locator('[data-schema-table="orders"] > rect').first().evaluate((rect, point) => {
+    const screen = rect.ownerSVGElement!.createSVGPoint();
+    screen.x = point.x;
+    screen.y = point.y;
+    const client = screen.matrixTransform(rect.getScreenCTM());
+    return document.elementFromPoint(client.x, client.y) === rect;
+  }, { x: orders.x + orders.w / 2, y: orders.y + 62 });
+  assert.equal(coveredStroke, true);
   await page.screenshot({ path: 'screenshots/review-type-db-schema-vertical.png', fullPage: true });
   assert.deepEqual(errors, []);
   console.log(`Verified ${DIAGRAM_TYPES.length} fresh diagrams in Chromium with type-specific content, accessibility, screenshots, and content-aware undo/redo.`);

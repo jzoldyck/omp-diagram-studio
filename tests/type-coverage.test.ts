@@ -308,6 +308,13 @@ describe('remaining visual type coverage', () => {
     expect(verticalSvg).not.toContain(' L ');
     expect(verticalSvg).toContain('data-diagram-zone="public"');
     expect(verticalSvg.indexOf('data-schema-edge="customer-fk"')).toBeLessThan(verticalSvg.indexOf('data-schema-table="customers"'));
+    const ordersTable = /<g data-schema-table="orders">(.*?)<text/.exec(verticalSvg)?.[1];
+    expect(ordersTable?.match(/<rect/g)).toHaveLength(2);
+    expect(ordersTable?.match(/fill="([^"]+)"/g)).toEqual(['fill="#f5f5f5"', 'fill="#f5f5f5"']);
+    for (const type of ['er', 'uml-class'] as const) {
+      const tableSvg = renderTypeSvg(typeStarter(type)!);
+      expect(tableSvg).not.toMatch(/data-(?:er-entity|uml-class)="[^"]+"><rect[^>]*fill="rgba/);
+    }
     const deployment = renderTypeSvg(typeStarter('deployment')!);
     expect(deployment.indexOf('data-deployment-links')).toBeLessThan(deployment.indexOf('data-diagram-node="api-pod"'));
     const integration = renderTypeSvg(typeStarter('dp-integration')!);
