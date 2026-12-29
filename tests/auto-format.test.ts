@@ -189,4 +189,56 @@ describe('format selection', () => {
       source.nodes.map(n => [n.id, n.label, n.sublabel]),
     );
   });
+
+  it('does not overlap selected nodes with unselected or pinned siblings', () => {
+    const source = horizontalFixture();
+    // Add an unselected node d that would be in the packing path.
+    source.nodes.push(node('d', 'D', 400, 150, { zone: 'group', w: 120, h: 60 }));
+    const result = formatSelection(source, ['a', 'b', 'c']);
+    const all = result.ir.nodes;
+    for (let i = 0; i < all.length; i++) {
+      for (let j = i + 1; j < all.length; j++) {
+        const a = all[i];
+        const b = all[j];
+        const overlap = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        expect(overlap).toBe(false);
+      }
+    }
+    // Unselected node d keeps its position and size.
+    const d = result.ir.nodes.find(n => n.id === 'd')!;
+    expect(d.x).toBe(400);
+    expect(d.y).toBe(150);
+    expect(d.w).toBe(120);
+    expect(d.h).toBe(60);
+  });
+
+  it('does not overlap selected nodes when pinned nodes are present', () => {
+    const source = horizontalFixture();
+    const a = source.nodes.find(n => n.id === 'a')!;
+    a.pinned = true;
+    a.x = 200; a.y = 200;
+    const result = formatSelection(source, ['a', 'b', 'c']);
+    const all = result.ir.nodes;
+    for (let i = 0; i < all.length; i++) {
+      for (let j = i + 1; j < all.length; j++) {
+        const a = all[i];
+        const b = all[j];
+        const overlap = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        expect(overlap).toBe(false);
+      }
+    }
+  });
+
+  it('keeps text within node bounds with readable padding', () => {
+    const source = horizontalFixture();
+    const result = formatSelection(source, ['a', 'b', 'c']);
+    for (const n of result.ir.nodes) {
+      const typo = computeNodeTypography(n);
+      // Each text line must fit within the node width minus horizontal padding.
+      for (const line of [...typo.labelLines, ...typo.subLines]) {
+        const textWidth = line.length * 7; // approximate character width at 11px
+        expect(textWidth).toBeLessThanOrEqual(n.w - 24);
+      }
+    }
+  });
 });

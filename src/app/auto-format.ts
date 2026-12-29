@@ -97,6 +97,51 @@ function boundsOf(boxes: Box[]): Box {
   return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 }
 
+function boxesOverlap(a: Box, b: Box): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+/**
+ * Pack movable boxes along one axis while avoiding fixed obstacles. For horizontal packing,
+ * each box is placed at the first x position (scanning left to right) where it does not
+ * overlap any fixed box; for vertical packing, scan top to bottom. This keeps selected
+ * nodes from overlapping unselected/pinned siblings while preserving reading order.
+ */
+function packAroundFixed(
+  movable: Box[],
+  fixed: Box[],
+  startX: number,
+  startY: number,
+  horizontal: boolean,
+): Box[] {
+  const placed: Box[] = [];
+  let cursor = horizontal ? startX : startY;
+  const cross = horizontal ? startY : startX;
+  for (const item of movable) {
+    let candidate: Box;
+    if (horizontal) {
+      candidate = { ...item, x: snap4(cursor), y: cross };
+      // Advance cursor until no overlap with any fixed box.
+      let guard = 0;
+      while (fixed.some(f => boxesOverlap(candidate, f)) && guard++ < 200) {
+        cursor = snap4(candidate.x + item.w + GAP);
+        candidate = { ...item, x: cursor, y: cross };
+      }
+      cursor = snap4(candidate.x + item.w + GAP);
+    } else {
+      candidate = { ...item, x: cross, y: snap4(cursor) };
+      let guard = 0;
+      while (fixed.some(f => boxesOverlap(candidate, f)) && guard++ < 200) {
+        cursor = snap4(candidate.y + item.h + GAP);
+        candidate = { ...item, x: cross, y: cursor };
+      }
+      cursor = snap4(candidate.y + item.h + GAP);
+    }
+    placed.push(candidate);
+  }
+  return placed;
+}
+
 function translateSubtree(ir: DiagramIR, rootId: string, dx: number, dy: number): void {
   if (!dx && !dy) return;
   const desc = descendantZoneIds(ir.zones, rootId);
@@ -264,7 +309,19 @@ export function formatSelection(
     const boxes = nodes.map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
     let placed: Box[];
     if (zone) {
-      placed = packInZone(boxes, horizontal, zone);
+      // Pack selected nodes around unselected/pinned siblings to avoid overlaps.
+      // First collect all fixed (unselected or pinned) siblings in this zone.
+      const fixedBoxes: Box[] = ir.nodes
+        .filter(n => n.zone === zoneId && (!selected.has(n.id) || n.pinned))
+        .map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
+      // Determine content start: leftmost of fixed boxes and zone padding.
+      const contentStartX = fixedBoxes.length
+        ? Math.min(zone.x + PAD, ...fixedBoxes.map(b => b.x))
+        : zone.x + PAD;
+      const contentStartY = zone.y + zoneHeader(zone);
+      placed = horizontal
+        ? packAroundFixed(boxes, fixedBoxes, contentStartX, contentStartY, true)
+        : packAroundFixed(boxes, fixedBoxes, contentStartX, contentStartY, false);
     } else {
       // Top-level selected nodes: pack horizontally starting at the leftmost selected node.
       const startX = Math.min(...boxes.map(b => b.x));

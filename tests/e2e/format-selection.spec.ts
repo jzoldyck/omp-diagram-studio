@@ -57,7 +57,14 @@ async function main() {
   // FORMAT SELECTION button should appear.
   await page.waitForSelector('[data-testid="format-selection-btn"]');
   await page.getByTestId('format-selection-btn').click();
-  await page.waitForTimeout(800);
+
+  // Wait for React to re-render with new IR: poll DOM until node 'a' moves from its original x=100.
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="node-a"] rect');
+    if (!el) return false;
+    return Number(el.getAttribute('x')) !== 100;
+  }, { timeout: 5000 });
+  await page.waitForTimeout(500);
 
   const after = await currentIr();
   assert.notDeepEqual(after, before, 'format selection changes IR');
@@ -84,6 +91,34 @@ async function main() {
   assert.equal(c.x, b.x + b.w + 16, 'horizontal gap b->c is 16px');
   assert.equal(a.y, b.y, 'nodes aligned on same row');
   assert.equal(b.y, c.y, 'nodes aligned on same row');
+
+  // Non-overlap regression: no pair of nodes overlaps in IR.
+  for (let i = 0; i < after.nodes.length; i++) {
+    for (let j = i + 1; j < after.nodes.length; j++) {
+      const n1 = after.nodes[i];
+      const n2 = after.nodes[j];
+      const overlaps = n1.x < n2.x + n2.w && n1.x + n1.w > n2.x && n1.y < n2.y + n2.h && n1.y + n1.h > n2.y;
+      assert(!overlaps, `nodes ${n1.id} and ${n2.id} must not overlap`);
+    }
+  }
+
+  // Non-overlap regression in rendered DOM: bounding boxes must not intersect.
+  const screenBoxes: { id: string; x: number; y: number; w: number; h: number }[] = [];
+  for (const id of ['a', 'b', 'c', 'd']) {
+    const box = await page.getByTestId(`node-${id}`).evaluate(el => {
+      const bbox = el.getBoundingClientRect();
+      return { x: bbox.x, y: bbox.y, w: bbox.width, h: bbox.height };
+    });
+    screenBoxes.push({ id, ...box });
+  }
+  for (let i = 0; i < screenBoxes.length; i++) {
+    for (let j = i + 1; j < screenBoxes.length; j++) {
+      const n1 = screenBoxes[i];
+      const n2 = screenBoxes[j];
+      const overlaps = n1.x < n2.x + n2.w && n1.x + n1.w > n2.x && n1.y < n2.y + n2.h && n1.y + n1.h > n2.y;
+      assert(!overlaps, `rendered nodes ${n1.id} and ${n2.id} must not overlap on screen`);
+    }
+  }
 
   // Proportional sizing: b is larger than a.
   assert(b.w > a.w, 'long label node is wider');
@@ -119,7 +154,13 @@ async function main() {
     }
   }
 
-  await page.screenshot({ path: 'screenshots/format-selection-after.png', fullPage: true });
+  // Screenshot the zone element (shows formatted nodes without toolbar/selection handles).
+  const zone = page.locator('[data-testid="zone-group"]').first();
+  if (await zone.count()) {
+    await zone.screenshot({ path: 'screenshots/format-selection-after.png' });
+  } else {
+    await page.screenshot({ path: 'screenshots/format-selection-after.png', fullPage: true });
+  }
 
   // Undo/redo through the existing history path.
   await page.getByTestId('undo-btn').click();
