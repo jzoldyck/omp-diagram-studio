@@ -25,8 +25,8 @@ interface CanvasProps {
   ir: DiagramIR;
   slug: string;
   onChange: (ops: GraphOp[]) => void;
-  selection: string | null;
-  onSelect: (id: string | null) => void;
+  selection: string[];
+  onSelect: (ids: string[]) => void;
   theme: 'light' | 'dark';
   renameTrigger?: { nodeId: string; nonce: number } | null;
   onRenameDone?: () => void;
@@ -133,6 +133,11 @@ function SvgIcon({ name, x, y, size, color }: { name?: string; x: number; y: num
 
 export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameTrigger, onRenameDone, highlight }: CanvasProps) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const selectedSet = new Set(selection);
+  const selected = selectedSet;
+  const toggleSelection = (id: string) => selectedSet.has(id)
+    ? selection.filter(selectedId => selectedId !== id)
+    : [...selection, id];
   const [drag, setDrag] = useState<DragState | null>(null);
   const [conn, setConn] = useState<ConnState | null>(null);
   const [view, setView] = useState({ x: 0, y: 0, z: 1 });
@@ -290,8 +295,9 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const p = toCanvas(e.clientX, e.clientY);
     setDrag({ kind: 'node', id: node.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: node.x, origY: node.y, origW: node.w, origH: node.h, moved: false });
-    onSelect(node.id);
-  }, [conn, handActive, toCanvas, onSelect]);
+    if (e.shiftKey || e.metaKey || e.ctrlKey) onSelect(toggleSelection(node.id));
+    else onSelect([node.id]);
+  }, [conn, handActive, toCanvas, onSelect, selected, selection]);
 
   const startDragZone = useCallback((e: React.PointerEvent, zone: ZoneIR) => {
     if (conn || handActive || e.button === 1) return;
@@ -299,8 +305,9 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const p = toCanvas(e.clientX, e.clientY);
     setDrag({ kind: 'zone', id: zone.id, startX: p.x, startY: p.y, curX: p.x, curY: p.y, origX: zone.x, origY: zone.y, origW: zone.w, origH: zone.h, moved: false });
-    onSelect(zone.id);
-  }, [conn, handActive, toCanvas, onSelect]);
+    if (e.shiftKey || e.metaKey || e.ctrlKey) onSelect(toggleSelection(zone.id));
+    else onSelect([zone.id]);
+  }, [conn, handActive, toCanvas, onSelect, selected, selection]);
 
   const startResize = useCallback((e: React.PointerEvent, kind: 'resize-node' | 'resize-zone', id: string, x: number, y: number, w: number, h: number, handle: ResizeHandle = 'se') => {
     e.stopPropagation();
@@ -462,7 +469,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
       panRef.current = null;
       setIsPanning(false);
       if (!ps.moved && ps.fromEmpty && !handActive) {
-        onSelect(null);
+        onSelect([]);
         setEditing({ x: ps.canvasX, y: ps.canvasY, value: '' });
       }
       return;
@@ -472,6 +479,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
   }, [conn, finishConn, endDrag, handActive, onSelect]);
 
   const onCanvasDown = useCallback((e: React.PointerEvent) => {
+    if (!(e.shiftKey || e.metaKey || e.ctrlKey)) onSelect([]);
     if (e.pointerType === 'touch') {
       touchPtsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touchPtsRef.current.size === 2) {
@@ -517,7 +525,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
         fromEmpty: true, moved: false,
       };
     }
-  }, [hitNode, handActive, toCanvas, view.x, view.y, view.z]);
+  }, [hitNode, handActive, onSelect, toCanvas, view.x, view.y, view.z]);
 
   // ---- inline rename editor (nodes, zones, edges) ----
   const openRenameFor = useCallback((id: string) => {
@@ -566,7 +574,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
     if (label && mode !== 'cancel') {
       const n = ir.nodes.length;
       const nodeId = `n${Date.now().toString(36)}${n}`;
-      const parentId = mode === 'child' ? (selection ?? lastAddedRef.current) : lastAddedRef.current;
+      const parentId = mode === 'child' ? (selection[0] ?? lastAddedRef.current) : lastAddedRef.current;
       const enclosing = hitZone(editing.x, editing.y);
       const fit = measureNodeFit({ label });
       const w = Math.max(DEFAULT_W, fit.w);
@@ -581,7 +589,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
         ops.push({ op: 'add_edge', id: `e${Date.now().toString(36)}c`, source: parentId, target: nodeId });
       }
       lastAddedRef.current = nodeId;
-      onSelect(nodeId);
+      onSelect([nodeId]);
       onChange(ops);
     }
     setEditing(null);
@@ -593,13 +601,13 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
       if (editing || renaming) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.key === 'Enter' && selection) {
+      if (e.key === 'Enter' && selection.length === 1) {
         e.preventDefault();
-        openRenameFor(selection);
+        openRenameFor(selection[0]);
         return;
       }
-      if (!selection) return;
-      const node = ir.nodes.find(n => n.id === selection);
+      if (selection.length !== 1) return;
+      const node = ir.nodes.find(n => n.id === selection[0]);
       if (node) {
         const nudge = (dx: number, dy: number) => onChange([{ op: 'move_node', id: node.id, x: node.x + dx, y: node.y + dy }]);
         switch (e.key) {
@@ -608,7 +616,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
           case 'ArrowUp': e.preventDefault(); nudge(0, -4); break;
           case 'ArrowDown': e.preventDefault(); nudge(0, 4); break;
           case 'Delete':
-          case 'Backspace': e.preventDefault(); onChange([{ op: 'remove_node', id: node.id }]); onSelect(null); break;
+          case 'Backspace': e.preventDefault(); onChange([{ op: 'remove_node', id: node.id }]); onSelect([]); break;
           case 'd': if (e.metaKey || e.ctrlKey) {
             e.preventDefault();
             const id = `n${Date.now().toString(36)}d`;
@@ -626,7 +634,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
         }
         return;
       }
-      const zone = ir.zones.find(z => z.id === selection);
+      const zone = ir.zones.find(z => z.id === selection[0]);
       if (zone) {
         switch (e.key) {
           case 'ArrowLeft': e.preventDefault(); onChange([{ op: 'move_zone', id: zone.id, dx: -4, dy: 0 }]); break;
@@ -634,15 +642,15 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
           case 'ArrowUp': e.preventDefault(); onChange([{ op: 'move_zone', id: zone.id, dx: 0, dy: -4 }]); break;
           case 'ArrowDown': e.preventDefault(); onChange([{ op: 'move_zone', id: zone.id, dx: 0, dy: 4 }]); break;
           case 'Delete':
-          case 'Backspace': e.preventDefault(); onChange([{ op: 'remove_zone', id: zone.id }]); onSelect(null); break;
+          case 'Backspace': e.preventDefault(); onChange([{ op: 'remove_zone', id: zone.id }]); onSelect([]); break;
         }
         return;
       }
-      const edge = ir.edges.find(ed => ed.id === selection);
+      const edge = ir.edges.find(ed => ed.id === selection[0]);
       if (edge && (e.key === 'Delete' || e.key === 'Backspace')) {
         e.preventDefault();
         onChange([{ op: 'remove_edge', id: edge.id }]);
-        onSelect(null);
+        onSelect([]);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -753,7 +761,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
           {orderedZones.map(z => {
             const depth = zoneDepth(liveIR.zones, z.id);
             const zt = zoneTreatment(skin, z.style, depth, dark);
-            const selected = z.id === selection;
+            const selected = selectedSet.has(z.id);
             const isPoly = Boolean(z.cutout || (z.points && z.points.length >= 4));
             const hdr = zoneHeaderRect(z);
             const elbow = zoneElbowPoint(z);
@@ -853,14 +861,14 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
             const r = routes.get(e.id);
             if (!r || !r.d) return null;
             const d = pathWithHops(r);
-            const selected = e.id === selection;
+            const selected = selectedSet.has(e.id);
             const transitDashed = r.dashedTransit && e.style !== 'dashed';
             const stroke = selected ? skin.accent : e.style === 'accent' ? skin.accent : e.style === 'link' ? skin.link : skin.muted;
             const marker = `${slug}-${selected ? 'arrow-accent' : e.style === 'accent' ? 'arrow-accent' : e.style === 'link' ? 'arrow-link' : 'arrow'}`;
             return (
               <g key={e.id}>
                 <path d={d} fill="none" stroke="transparent" strokeWidth={12} style={{ cursor: 'pointer' }}
-                  onPointerDown={ev => { ev.stopPropagation(); onSelect(e.id); }}
+                  onPointerDown={ev => { ev.stopPropagation(); onSelect(ev.shiftKey || ev.metaKey || ev.ctrlKey ? toggleSelection(e.id) : [e.id]); }}
                   onDoubleClick={ev => { ev.stopPropagation(); openRenameFor(e.id); }} />
                 <path data-testid={`edge-${e.id}`} d={d} fill="none" stroke={stroke}
                   strokeWidth={selected ? 1.8 : e.style === 'accent' ? 1.2 : 1}
@@ -880,7 +888,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
           {/* nodes */}
           {liveIR.nodes.map(n => {
             const t = statusTreatment(skin, n.role, n.status, dark);
-            const selected = n.id === selection;
+            const selected = selectedSet.has(n.id);
             const typo = computeNodeTypography(n);
             const { labelSize, subSize, labelLines, subLines, lineH, subLineH, iconSize, leftAlign } = typo;
             const w = n.w;
@@ -980,7 +988,7 @@ export function Canvas({ ir, slug, onChange, selection, onSelect, theme, renameT
             if (!r || !r.labelMask || !r.labelTextPos || !e.label) return null;
             return (
               <g key={`l-${e.id}`} style={{ cursor: 'pointer' }}
-                onPointerDown={ev => { ev.stopPropagation(); onSelect(e.id); }}
+                onPointerDown={ev => { ev.stopPropagation(); onSelect(ev.shiftKey || ev.metaKey || ev.ctrlKey ? toggleSelection(e.id) : [e.id]); }}
                 onDoubleClick={ev => { ev.stopPropagation(); openRenameFor(e.id); }}>
                 <rect x={r.labelMask.x} y={r.labelMask.y} width={r.labelMask.w} height={r.labelMask.h} rx={2} fill={skin.paper} />
                 <text x={r.labelTextPos.x} y={r.labelTextPos.y} fill={skin.soft} fontSize={8} fontFamily={skin.fonts.mono} textAnchor="middle" letterSpacing="0.06em">{e.label.toUpperCase()}</text>

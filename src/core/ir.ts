@@ -553,7 +553,7 @@ export function budgetWarnings(ir: DiagramIR): string[] {
 export type GraphOp =
   | { op: 'add_node'; id: string; label: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number; x?: number; y?: number; w?: number; h?: number; zone?: string | null }
   | { op: 'update_node'; id: string; label?: string; sublabel?: string; tag?: string; role?: NodeRole; status?: NodeStatus; icon?: string; align?: 'center' | 'left'; fontSize?: number | null; w?: number; h?: number; zone?: string | null }
-  | { op: 'move_node'; id: string; x: number; y: number }
+  | { op: 'move_node'; id: string; x: number; y: number; snap?: boolean }
   | { op: 'resize_node'; id: string; w: number; h: number; x?: number; y?: number }
   | { op: 'remove_node'; id: string }
   | { op: 'add_edge'; id: string; source: string; target: string; label?: string; style?: EdgeStyle; bidirectional?: boolean; sourceDir?: Dir; targetDir?: Dir }
@@ -705,7 +705,9 @@ export function applyOps(ir: DiagramIR, ops: GraphOp[]): { ir: DiagramIR; applie
         case 'move_node': {
           const n = cur.nodes.find(n => n.id === op.id);
           if (!n) throw new Error(`node ${op.id} missing`);
-          n.x = snap4(op.x); n.y = snap4(op.y); n.pinned = true;
+          n.x = op.snap === false ? op.x : snap4(op.x);
+          n.y = op.snap === false ? op.y : snap4(op.y);
+          n.pinned = true;
           break;
         }
         case 'resize_node': {

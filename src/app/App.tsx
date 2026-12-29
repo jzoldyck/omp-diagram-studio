@@ -15,6 +15,7 @@ import { TypePreview, isGraphBackedType } from './type-render';
 import { MatrixEditor } from './MatrixEditor';
 import { normalizeDiagramIR } from '../core/ir';
 import { typeStarter } from './type-starters';
+import { alignSelection, autoFitSelection, type SelectionEntity } from './selection-layout';
 
 const LS_KEY = 'omp-diagram-studio:ir';
 const SAVE_DEBOUNCE_MS = 400;
@@ -44,9 +45,9 @@ export function App() {
   const serverSyncRef = useRef<string>('');
   const saveTimer = useRef<number | undefined>(undefined);
   const saveInFlight = useRef(false);
-  const [, setHistory] = useState<HistoryEntry[]>([]);
-  const [, setRedoStack] = useState<HistoryEntry[]>([]);
-  const [selection, setSelection] = useState<string | null>(null);
+  const [selection, setSelection] = useState<string[]>([]);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<HistoryEntry[]>([]);
   const [renameTrigger, setRenameTrigger] = useState<{ nodeId: string; nonce: number } | null>(null);
   const renameNonce = useRef(0);
   const [theme, setTheme] = useState<'light' | 'dark'>(ir.meta.theme);
@@ -221,7 +222,7 @@ export function App() {
     setIr(fresh);
     setHistory([]);
     setRedoStack([]);
-    setSelection(null);
+    setSelection([]);
     setLinkedHtml(null);
     try { localStorage.removeItem(LS_KEY); } catch { /* ignore */ }
     const fileQ = liveFile ? `?file=${encodeURIComponent(liveFile)}` : '';
@@ -322,36 +323,31 @@ export function App() {
   }, [linkedHtml]);
 
   const mutate = useCallback((ops: GraphOp[]) => {
-    setIr(prev => {
-      const { ir: next, applied, rejected } = applyOps(prev, ops);
-      if (applied.length) {
-        setHistory(h => [...h.slice(-49), { before: prev, after: next }]);
-        setRedoStack([]);
-      }
-      if (rejected.length) setToast(rejected[0]);
-      return next;
-    });
+    const before = irRef.current;
+    const { ir: next, applied, rejected } = applyOps(before, ops);
+    if (applied.length && JSON.stringify(next) !== JSON.stringify(before)) {
+      setHistory(h => [...h.slice(-49), { before, after: next }]);
+      setRedoStack([]);
+      setIr(next);
+    }
+    if (rejected.length) setToast(rejected[0]);
   }, []);
 
   const undo = useCallback(() => {
-    setHistory(h => {
-      if (!h.length) return h;
-      const last = h[h.length - 1];
-      setIr(last.before);
-      setRedoStack(r => [...r, last]);
-      return h.slice(0, -1);
-    });
-  }, []);
+    const last = history[history.length - 1];
+    if (!last) return;
+    setHistory(h => h.slice(0, -1));
+    setRedoStack(r => [...r, last]);
+    setIr(last.before);
+  }, [history]);
 
   const redo = useCallback(() => {
-    setRedoStack(r => {
-      if (!r.length) return r;
-      const last = r[r.length - 1];
-      setIr(last.after);
-      setHistory(h => [...h, last]);
-      return r.slice(0, -1);
-    });
-  }, []);
+    const last = redoStack[redoStack.length - 1];
+    if (!last) return;
+    setRedoStack(r => r.slice(0, -1));
+    setHistory(h => [...h, last]);
+    setIr(last.after);
+  }, [redoStack]);
 
   const addZone = useCallback((parentId?: string) => {
     const parent = parentId ? irRef.current.zones.find(z => z.id === parentId) : undefined;
@@ -361,7 +357,7 @@ export function App() {
     const w = parent ? Math.max(160, snap4(parent.w - 40)) : 360;
     const h = parent ? Math.max(112, snap4(parent.h - 56)) : 240;
     mutate([{ op: 'add_zone', id, label: parent ? 'Nested group' : 'Container', parent: parent?.id ?? null, x, y, w, h }]);
-    setSelection(id);
+    setSelection([id]);
   }, [mutate]);
 
   const toggleDetail = useCallback(() => {
@@ -573,10 +569,24 @@ export function App() {
   }, [ir, doExportPng]);
 
   const triggerRename = useCallback(() => {
-    if (!selection) return;
+    if (selection.length !== 1) return;
     renameNonce.current += 1;
-    setRenameTrigger({ nodeId: selection, nonce: renameNonce.current });
+    setRenameTrigger({ nodeId: selection[0], nonce: renameNonce.current });
   }, [selection]);
+
+  const doAlign = useCallback((mode: Parameters<typeof alignSelection>[2]) => {
+    const entities: SelectionEntity[] = [
+      ...irRef.current.nodes.map(n => ({ id: n.id, kind: 'node' as const, x: n.x, y: n.y, w: n.w, h: n.h })),
+      ...irRef.current.zones.map(z => ({ id: z.id, kind: 'zone' as const, x: z.x, y: z.y, w: z.w, h: z.h, parent: z.parent })),
+    ];
+    const ops = alignSelection(entities, selection, mode);
+    if (ops.length) { mutate(ops); setToast(`aligned ${selection.length} selected items`); }
+  }, [mutate, selection]);
+
+  const doAutoFit = useCallback(() => {
+    const ops = autoFitSelection(irRef.current, selection);
+    if (ops.length) { mutate(ops); setToast('equalized selected nodes and fitted their parent zone'); }
+  }, [mutate, selection]);
 
   const detail = ir.meta.detail ?? 'balanced';
   const lim = budgetLimits(detail);
@@ -619,7 +629,7 @@ export function App() {
       if (mod && e.key === 'e') { e.preventDefault(); doExport('html'); return; }
       if (e.key === 't' && !mod) { doTidy(); return; }
       if (e.key === 'f' && !mod) { doFit(); return; }
-      if (e.key === 'Escape') { setPaletteOpen(false); setShowOmp(false); setFileMenuOpen(false); setHelpOpen(false); setSelection(null); return; }
+      if (e.key === 'Escape') { setPaletteOpen(false); setShowOmp(false); setFileMenuOpen(false); setHelpOpen(false); setSelection([]); return; }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -663,7 +673,7 @@ export function App() {
 
   const paletteCommands = useMemo(() => [
     { label: 'New blank diagram (clear canvas)', key: '', run: () => void newDiagram() },
-    { label: 'Add zone / container', key: '', run: () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined) },
+    { label: 'Add zone / container', key: '', run: () => addZone(selection.length === 1 && ir.zones.some(z => z.id === selection[0]) ? selection[0] : undefined) },
     { label: 'Toggle detail mode (balanced/faithful)', key: '', run: toggleDetail },
     ...DIAGRAM_TYPES.map(type => ({ label: `Visual type: ${type}`, key: '', run: () => changeType(type) })),
     { label: 'Open HTML ADR…', key: '', run: openHtmlFile },
@@ -690,7 +700,7 @@ export function App() {
 
   // palette element menu: jump to + highlight any node, zone, or edge
   const highlightElement = useCallback((id: string) => {
-    setSelection(id);
+    setSelection([id]);
     const nonce = Date.now();
     setHighlight({ id, nonce });
     clearTimeout(highlightTimer.current);
@@ -746,12 +756,13 @@ export function App() {
           </span>
         )}
         <span style={{ flex: 1 }} />
-        {editableCanvas && toolbarBtn('+ ZONE', () => addZone(selection && ir.zones.some(z => z.id === selection) ? selection : undefined), 'add-zone-btn')}
+        {editableCanvas && toolbarBtn('+ ZONE', () => addZone(selection.length === 1 && ir.zones.some(z => z.id === selection[0]) ? selection[0] : undefined), 'add-zone-btn')}
         {editableCanvas && toolbarBtn('TIDY', doTidy, 'tidy-btn')}
         {toolbarBtn('FIT', doFit, 'fit-btn')}
         {toolbarBtn('UNDO', undo, 'undo-btn')}
         {toolbarBtn('REDO', redo, 'redo-btn')}
-        {selection && toolbarBtn('RENAME', triggerRename, 'rename-btn')}
+        {selection.length === 1 && toolbarBtn('RENAME', triggerRename, 'rename-btn')}
+        {editableCanvas && selection.length > 1 && toolbarBtn('AUTO FIT', doAutoFit, 'auto-fit-toolbar-btn')}
         {divider}
         {toolbarBtn('ASK OMP', () => openOmp(), 'omp-open')}
         {toolbarBtn('REDRAW · DESIGN', () => openOmp(REDRAW_PROMPT), 'omp-redraw')}
@@ -782,6 +793,7 @@ export function App() {
                 ['+ · − · 0', 'zoom in · zoom out · reset 100%'],
                 ['⌘/Ctrl+E', 'export HTML'],
                 ['⌘/Ctrl+S', 'save back to linked HTML ADR'],
+                ['Shift/Cmd/Ctrl + click', 'add or remove an item from selection'],
                 ['Esc', 'close palette / drawer / FILE menu / sheet, clear selection'],
               ]],
               ['NODE SELECTED', [
@@ -864,12 +876,21 @@ export function App() {
           </div>
         )}
         {ir.type === 'dp-security-matrix' && <MatrixEditor ir={ir} onChange={mutate} onError={setToast} theme={theme} />}
+        {editableCanvas && selection.length > 1 && <div data-testid="multi-selection-bar" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, padding: '6px 16px', borderBottom: `1px solid ${rule}`, fontFamily: mono, fontSize: 9, color: muted }}>
+          <span>{selection.length} SELECTED</span>
+          {(['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'] as const).map(mode => (
+            <button key={mode} data-testid={`align-${mode}`} onClick={() => doAlign(mode)} style={{ fontFamily: mono, fontSize: 9, color: muted, background: 'transparent', border: `1px solid ${rule}`, borderRadius: 4, padding: '3px 6px', cursor: 'pointer' }}>
+              {{ left: 'LEFT', hcenter: 'H CENTER', right: 'RIGHT', top: 'TOP', vcenter: 'V CENTER', bottom: 'BOTTOM' }[mode]}
+            </button>
+          ))}
+          <button data-testid="auto-fit-btn" onClick={doAutoFit} style={{ fontFamily: mono, fontSize: 9, color: muted, background: 'transparent', border: `1px solid ${rule}`, borderRadius: 4, padding: '3px 6px', cursor: 'pointer' }}>EQUAL SIZE + FIT ZONE</button>
+        </div>}
         {editableCanvas && <InspectorBar
         ir={ir}
-        selection={selection}
+        selection={selection.length === 1 ? selection[0] : null}
         onChange={mutate}
         onAddChildZone={pid => addZone(pid)}
-        onClearSelection={() => setSelection(null)}
+        onClearSelection={() => setSelection([])}
         theme={theme}
       />}
 
