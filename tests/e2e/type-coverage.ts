@@ -46,6 +46,10 @@ try {
       assert.equal(await svg.getAttribute('data-type-renderer'), type);
       assert.equal(await svg.locator('title').textContent(), typeStarter(type)?.meta.title);
       assert.equal(await svg.locator('desc').count(), 1, type);
+      const titleId = await svg.locator('title').getAttribute('id');
+      const descId = await svg.locator('desc').getAttribute('id');
+      assert.match(titleId ?? '', /diagram-title$/);
+      assert.equal(await svg.getAttribute('aria-labelledby'), `${titleId} ${descId}`);
       assert.equal(await page.getByTestId('canvas-svg').count(), 0, type);
       const expectedNode = typeStarter(type)?.nodes[0]?.label;
       if (expectedNode) assert.match(await svg.textContent() ?? '', new RegExp(expectedNode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -67,9 +71,29 @@ try {
   await page.getByTestId('type-preview').waitFor();
   assert.equal(await page.getByTestId('diagram-type').inputValue(), 'sequence');
   assert.match(await page.locator('[data-testid="type-preview"]').textContent() ?? '', /Client/);
+  const vertical = typeStarter('db-schema')!;
+  const customers = vertical.nodes.find(n => n.id === 'customers')!;
+  const orders = vertical.nodes.find(n => n.id === 'orders')!;
+  orders.x = customers.x;
+  orders.y = 360;
+  orders.sublabel = 'id uuid · PK\ncustomer_id uuid · FK\ncreated_at timestamptz';
+  customers.sublabel = 'id uuid · PK\nname text · NN';
+  vertical.nodes = [orders, customers];
+  writeFileSync('/tmp/omp-diagram-vertical-schema.json', JSON.stringify(vertical));
+  await page.goto(`${base}?file=${encodeURIComponent('/tmp/omp-diagram-vertical-schema.json')}`);
+  const verticalSvg = page.locator('[data-testid="type-preview"] svg');
+  await verticalSvg.waitFor();
+  const verticalPath = await verticalSvg.locator('[data-schema-edge="customer-fk"] path').getAttribute('d');
+  assert.match(verticalPath ?? '', new RegExp(`^M ${orders.x + orders.w / 2} ${orders.y + 82} V`));
+  assert.match(verticalPath ?? '', new RegExp(` ${customers.y + 58}$`));
+  assert.equal(await verticalSvg.locator('[data-diagram-zone="public"]').count(), 1);
+  const children = await verticalSvg.locator(':scope > *').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-schema-edge') ?? node.getAttribute('data-schema-table') ?? node.tagName));
+  assert.ok(children.indexOf('customer-fk') < children.indexOf('customers'));
+  await page.screenshot({ path: 'screenshots/review-type-db-schema-vertical.png', fullPage: true });
   assert.deepEqual(errors, []);
   console.log(`Verified ${DIAGRAM_TYPES.length} fresh diagrams in Chromium with type-specific content, accessibility, screenshots, and content-aware undo/redo.`);
 } finally {
   await browser.close();
   rmSync(file, { force: true });
+  rmSync('/tmp/omp-diagram-vertical-schema.json', { force: true });
 }

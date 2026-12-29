@@ -201,6 +201,27 @@ describe('remaining visual type coverage', () => {
     expect(svg).toContain('data-type-renderer="it-current-state"');
   });
 
+  it.each([
+    ['chart', 'line'],
+    ['structural', 'db-schema'],
+    ['matrix', 'dp-security-matrix'],
+  ] as const)('prefixes accessible IDs for %s renderers and exports', (_kind, type) => {
+    const starter = type === 'line'
+      ? { ...emptyIR('Line chart', type), meta: { ...emptyIR('Line chart', type).meta, series: [{ id: 'values', label: 'Values', values: [1, 2] }] } }
+      : typeStarter(type)!;
+    const first = renderSVG(starter, { slug: 'first-diagram' }).svg;
+    const second = renderSVG(starter, { slug: 'second-diagram' }).svg;
+    const firstIds = [...first.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+    expect(new Set(firstIds).size).toBe(firstIds.length);
+    expect(firstIds).toEqual(expect.arrayContaining(['first-diagram-title', 'first-diagram-desc']));
+    expect(second).toContain('<title id="second-diagram-title">');
+    expect(second).toContain('aria-labelledby="second-diagram-title second-diagram-desc"');
+    expect(second).not.toContain('id="first-diagram-title"');
+    expect(first.indexOf('<title')).toBe(first.indexOf('<svg') + first.slice(first.indexOf('<svg')).indexOf('>') + 1);
+    expect(renderSVG(starter).svg).toContain('<title id="');
+    if (type !== 'line') expect(renderTypeSvg(typeStarter(type)!)).toContain('<title id="diagram-title">');
+  });
+
   it('renders schema rows and matrix cells without connector arrows', () => {
     const schema = renderTypeSvg(typeStarter('db-schema')!);
     expect(schema).toContain('data-schema-table="orders"');
@@ -266,16 +287,26 @@ describe('remaining visual type coverage', () => {
     }
     const schema = typeStarter('db-schema')!;
     const schemaSvg = renderTypeSvg(schema);
+    let verticalSvg: string;
     expect(schemaSvg).toContain('data-schema-edge="customer-fk"');
     expect(schemaSvg).not.toContain(' L ');
     expect(schemaSvg).toContain('data-diagram-zone="public"');
     const vertical = typeStarter('db-schema')!;
-    vertical.nodes.find(n => n.id === 'orders')!.y = 360;
-    const verticalSvg = renderTypeSvg(vertical);
-    expect(verticalSvg).toContain('data-schema-edge="customer-fk"');
+    const customers = vertical.nodes.find(n => n.id === 'customers')!;
+    const orders = vertical.nodes.find(n => n.id === 'orders')!;
+    orders.x = customers.x;
+    orders.y = 360;
+    orders.sublabel = 'id uuid · PK\ncustomer_id uuid · FK\ncreated_at timestamptz';
+    customers.sublabel = 'id uuid · PK\nname text · NN';
+    vertical.nodes = [orders, customers];
+    verticalSvg = renderTypeSvg(vertical);
+    const edge = /<g data-schema-edge="customer-fk"><path d="([^"]+)"/.exec(verticalSvg)?.[1];
+    expect(edge).toMatch(new RegExp(`^M ${orders.x + orders.w / 2} ${orders.y + 82} V`));
+    expect(edge).toMatch(new RegExp(` ${customers.y + 58}$`));
     expect(verticalSvg).not.toContain('NaN');
     expect(verticalSvg).not.toContain('undefined');
     expect(verticalSvg).not.toContain(' L ');
+    expect(verticalSvg).toContain('data-diagram-zone="public"');
     expect(verticalSvg.indexOf('data-schema-edge="customer-fk"')).toBeLessThan(verticalSvg.indexOf('data-schema-table="customers"'));
     const deployment = renderTypeSvg(typeStarter('deployment')!);
     expect(deployment.indexOf('data-deployment-links')).toBeLessThan(deployment.indexOf('data-diagram-node="api-pod"'));

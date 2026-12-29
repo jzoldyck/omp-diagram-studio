@@ -38,13 +38,13 @@ function usedStatuses(ir: DiagramIR): Exclude<NodeStatus, 'default'>[] {
 /** Render the IR to a standalone SVG string (diagram-design spec: title/desc → defs → bg → zones → arrows → nodes → labels → legend). */
 export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: string }): RenderedDiagram {
   if (isChartType(ir.type)) {
-    const chart = renderChartSvg(ir);
     const slug = (opts?.slug ?? 'chart').slice(0, 32);
+    const chart = renderChartSvg(ir, slug);
     return { svg: chart.replace('<svg ', `<svg data-diagram-type="${ir.type}" `), width: 880, height: 520, slug };
   }
   if (isGraphBackedType(ir.type) && !['architecture', 'flowchart', 'nested'].includes(ir.type)) {
-    const typed = renderTypeSvg(ir);
     const slug = (opts?.slug ?? (ir.meta.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'diagram')).slice(0, 32);
+    const typed = renderTypeSvg(ir, slug);
     if (ir.type === 'dp-security-matrix') {
       const match = /width="(\d+)" height="(\d+)"/.exec(typed);
       return { svg: typed, width: Number(match?.[1] ?? 1280), height: Number(match?.[2] ?? 560), slug };
@@ -246,8 +246,8 @@ export function renderSVG(ir: DiagramIR, opts?: { forExport?: boolean; slug?: st
 }
 
 /** Standalone HTML page per diagram-design output spec (passes self_check.py, embeds lossless IR comment). */
-export function exportHTML(ir: DiagramIR, opts?: { embedIr?: boolean }): string {
-  const { svg, slug } = renderSVG(ir, { forExport: true });
+export function exportHTML(ir: DiagramIR, opts?: { embedIr?: boolean; slug?: string }): string {
+  const { svg, slug } = renderSVG(ir, { forExport: true, slug: opts?.slug });
   const skin = ir.meta.theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
   const diagramBlock = opts?.embedIr === false ? svg : wrapEmbeddedDiagram(ir, svg, slug);
   return `<!DOCTYPE html>

@@ -65,11 +65,10 @@ function schemaLink(e: Link, nodes: Box[], skin: Skin, index: number): string {
     labelX = midX;
     labelY = Math.min(sy, ty) - 9;
   } else {
-    const forward = t.y + t.h / 2 >= s.y + s.h / 2;
     sx = s.x + s.w / 2;
     tx = t.x + t.w / 2;
-    sy = forward ? s.y + s.h : s.y;
-    ty = forward ? t.y : t.y + t.h;
+    sy = rowSy;
+    ty = rowTy;
     const midY = (sy + ty) / 2;
     const direction = ty >= sy ? 1 : -1;
     d = Math.abs(tx - sx) < 1
@@ -155,19 +154,19 @@ function renderSecurityMatrix(ir: DiagramIR, skin: Skin): { svg: string; width: 
 }
 
 /** Type-specific SVG for structural types whose geometry is not a free-form graph. */
-export function renderTypeSvg(ir: DiagramIR): string {
+export function renderTypeSvg(ir: DiagramIR, slug = 'diagram'): string {
+  const titleId = `${slug}-title`, descId = `${slug}-desc`;
   if (ir.type === 'dp-security-matrix') {
     const matrix = normalizeDiagramIR(ir);
     const skin: Skin = matrix.meta.theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
     const rendered = renderSecurityMatrix(matrix, skin);
     if (rendered.svg) {
-      const title = `<title id="type-title">${esc(matrix.meta.title)}</title><desc id="type-desc">Per-cell access permissions for ${matrix.matrix?.components.length ?? 0} components and ${matrix.matrix?.roles.length ?? 0} roles. No connectors.</desc>`;
-      return `<svg data-diagram-type="dp-security-matrix" data-type-renderer="dp-security-matrix" width="${rendered.width}" height="${rendered.height}" viewBox="0 0 ${rendered.width} ${rendered.height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="type-title type-desc">${title}${rendered.svg}</svg>`;
+      const title = `<title id="${titleId}">${esc(matrix.meta.title)}</title><desc id="${descId}">Per-cell access permissions for ${matrix.matrix?.components.length ?? 0} components and ${matrix.matrix?.roles.length ?? 0} roles. No connectors.</desc>`;
+      return `<svg data-diagram-type="dp-security-matrix" data-type-renderer="dp-security-matrix" width="${rendered.width}" height="${rendered.height}" viewBox="0 0 ${rendered.width} ${rendered.height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="${titleId} ${descId}">${title}${rendered.svg}</svg>`;
     }
   }
   const skin: Skin = ir.meta.theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
   const width = 1280, height = 560;
-  const titleId = 'type-title', descId = 'type-desc';
   const ns = ir.nodes, es = ir.edges;
   const parts: string[] = [
     `<title id="${titleId}">${esc(ir.meta.title)}</title>`,

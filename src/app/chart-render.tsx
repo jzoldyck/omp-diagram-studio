@@ -12,7 +12,7 @@ function esc(s: string): string {
 }
 
 /** Numeric chart renderer backed by meta.series; values are never invented for saved diagrams. */
-export function renderChartSvg(ir: DiagramIR): string {
+export function renderChartSvg(ir: DiagramIR, slug = 'chart'): string {
   const skin: Skin = ir.meta.theme === 'dark' ? DARK_SKIN : LIGHT_SKIN;
   const series = ir.meta.series ?? [];
   const values = series.flatMap(s => s.values).filter(Number.isFinite);
@@ -22,7 +22,7 @@ export function renderChartSvg(ir: DiagramIR): string {
   const range = Math.max(1, max - min);
   const x = (i: number, n: number) => left + (n <= 1 ? (width - left - right) / 2 : i * (width - left - right) / (n - 1));
   const y = (v: number) => top + (max - v) / range * (height - top - bottom);
-  const titleId = 'chart-title', descId = 'chart-desc';
+  const titleId = `${slug}-title`, descId = `${slug}-desc`;
   const parts: string[] = [
     `<title id="${titleId}">${esc(ir.meta.title)}</title>`,
     `<desc id="${descId}">${esc(ir.type)} chart: ${esc(ir.meta.title)}. ${values.length} numeric values from saved series.</desc>`,

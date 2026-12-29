@@ -241,13 +241,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, _path: strin
     if (!ir || !format) return send(res, 400, 'ir + format required');
     const safeName = (ir as { meta?: { title?: string } }).meta?.title?.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'diagram';
     if (format === 'html') {
-      const html = exportHTML(ir);
+      const html = exportHTML(ir, { slug: safeName });
       res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Disposition': `attachment; filename="${safeName}.html"` });
       res.end(html);
       return;
     }
     if (format === 'svg') {
-      const { svg } = renderSVG(ir, { forExport: true });
+      const { svg } = renderSVG(ir, { forExport: true, slug: safeName });
       res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Content-Disposition': `attachment; filename="${safeName}.svg"` });
       res.end(svg);
       return;
