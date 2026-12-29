@@ -394,7 +394,7 @@ export function svgToIR(svgMarkup: string, fallbackTitle = 'Imported Architectur
     const a = parseAttrs(m[1]);
     if (!a.d || !/[zZ]\s*$/.test(a.d.trim())) continue;
     const pts = parseClosedPolygonPath(a.d);
-    if (!pts || pts.length < 5) continue;
+    if (!pts || pts.length < 4) continue;
     const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
     const x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y;
     if (w < 96 || h < 80) continue;
