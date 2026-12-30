@@ -68,6 +68,61 @@ function placeRow(items: Box[], horizontal: boolean, x: number, y: number): Box[
   });
 }
 
+function placeShelves(
+  items: Box[],
+  fixed: Box[],
+  horizontal: boolean,
+  x: number,
+  y: number,
+  maxExtent: number,
+  gap = GAP,
+): Box[] {
+  const placed: Box[] = [];
+  const obstacles = [...fixed];
+  const startMain = horizontal ? x : y;
+  const startCross = horizontal ? y : x;
+  let shelfMain = startMain;
+  let shelfCross = startCross;
+  let shelfCrossSize = 0;
+  let shelfHasItems = false;
+
+  const overlapsWithGap = (a: Box, b: Box) => horizontal
+    ? a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+    : a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
+
+  for (const item of items) {
+    let guard = 0;
+    while (guard++ < 500) {
+      const candidate: Box = horizontal
+        ? { ...item, x: snap4(shelfMain), y: shelfCross }
+        : { ...item, x: shelfCross, y: snap4(shelfMain) };
+      const conflicts = obstacles.filter(obstacle => overlapsWithGap(candidate, obstacle));
+      if (conflicts.length) {
+        const next = Math.max(...conflicts.map(obstacle => horizontal
+          ? obstacle.x + obstacle.w + gap
+          : obstacle.y + obstacle.h + gap));
+        shelfMain = snap4(Math.max(shelfMain + (horizontal ? item.w : item.h) + gap, next));
+        continue;
+      }
+      if (shelfHasItems && shelfMain + (horizontal ? item.w : item.h) > startMain + maxExtent) {
+        shelfCross = snap4(shelfCross + shelfCrossSize + gap);
+        shelfMain = startMain;
+        shelfCrossSize = 0;
+        shelfHasItems = false;
+        continue;
+      }
+      placed.push(candidate);
+      obstacles.push(candidate);
+      shelfMain = snap4(shelfMain + (horizontal ? item.w : item.h) + gap);
+      shelfCrossSize = Math.max(shelfCrossSize, horizontal ? item.h : item.w);
+      shelfHasItems = true;
+      break;
+    }
+    if (guard >= 500) throw new Error('auto-format shelf packing did not converge');
+  }
+  return placed;
+}
+
 function boundsOf(boxes: Box[]): Box {
   const minX = Math.min(...boxes.map(b => b.x));
   const minY = Math.min(...boxes.map(b => b.y));
@@ -148,20 +203,23 @@ function layoutZoneTree(
 ): Box {
   const horizontal = zone.layoutDirection !== 'vertical';
 
-  // Sort by ORIGINAL positions (from source) so the packing order is stable and idempotent.
-  // Original positions never change between format passes.
-  const childZones = directChildren(ir, zone.id).zones
-    .sort((a, b) => {
+  const childZones = directChildren(ir, zone.id).zones;
+  const directNodes = directChildren(ir, zone.id).nodes;
+  // Complex layouts use IR array order, which is stable across format passes. Small
+  // single-level diagrams retain their original spatial ordering.
+  const stableOrder = childZones.length > 0 || directNodes.length > 3;
+  if (!stableOrder) {
+    childZones.sort((a, b) => {
       const aa = originalZones.get(a.id)!;
       const bb = originalZones.get(b.id)!;
       return horizontal ? aa.x - bb.x || aa.y - bb.y : aa.y - bb.y || aa.x - bb.x;
     });
-  const directNodes = directChildren(ir, zone.id).nodes
-    .sort((a, b) => {
+    directNodes.sort((a, b) => {
       const aa = originalById.get(a.id)!;
       const bb = originalById.get(b.id)!;
       return horizontal ? aa.x - bb.x || aa.y - bb.y : aa.y - bb.y || aa.x - bb.x;
     });
+  }
 
   // First recursively layout all child zones to get their final sizes.
   const childZoneBoxes: { zone: ZoneIR; box: Box }[] = [];
@@ -186,19 +244,51 @@ function layoutZoneTree(
     }),
   ];
 
-  // Sort items by their ORIGINAL spatial position (stable across format passes).
-  items.sort((a, b) => {
-    const ao = a.kind === 'zone' ? originalZones.get(a.id)! : originalById.get(a.id)!;
-    const bo = b.kind === 'zone' ? originalZones.get(b.id)! : originalById.get(b.id)!;
-    return horizontal ? ao.x - bo.x || ao.y - bo.y : ao.y - bo.y || ao.x - bo.x;
-  });
+  if (!stableOrder) {
+    items.sort((a, b) => {
+      const ao = a.kind === 'zone' ? originalZones.get(a.id)! : originalById.get(a.id)!;
+      const bo = b.kind === 'zone' ? originalZones.get(b.id)! : originalById.get(b.id)!;
+      return horizontal ? ao.x - bo.x || ao.y - bo.y : ao.y - bo.y || ao.x - bo.x;
+    });
+  }
   // Pack at the zone's CURRENT origin, then fit the zone around all children (including pinned).
   // The zone's final position is determined by the fit, making the result idempotent.
   const startX = snap4(zone.x + PAD);
   const startY = snap4(zone.y + zoneHeader(zone));
-  const placed = fixedBoxes.length
-    ? packAroundFixed(items.map(i => i.box), fixedBoxes, startX, startY, horizontal)
-    : placeRow(items.map(i => i.box), horizontal, startX, startY);
+  const simpleLinearLayout = childZones.length === 0 && directNodes.length <= 3;
+  let placed: Box[] = [];
+  if (simpleLinearLayout) {
+    const maxExtent = items.reduce(
+      (sum, item) => sum + (horizontal ? item.box.w : item.box.h) + GAP, -GAP,
+    );
+    placed = placeShelves(items.map(i => i.box), fixedBoxes, horizontal, startX, startY, maxExtent);
+  } else if (items.length) {
+    const mainSizes = items.map(item => horizontal ? item.box.w : item.box.h);
+    const contentArea = items.reduce((sum, item) => sum + item.box.w * item.box.h, 0);
+    const candidates = [...mainSizes, ROOT_COL_WIDTH, snap4(Math.sqrt(contentArea * 1.35))];
+    for (let i = 0; i < mainSizes.length; i++) {
+      for (let j = i + 1; j < mainSizes.length; j++) {
+        candidates.push(mainSizes[i] + mainSizes[j] + GAP);
+      }
+    }
+    const largestMain = Math.max(...mainSizes);
+    let bestScore = Infinity;
+    let bestArea = Infinity;
+    for (const candidate of candidates) {
+      const maxExtent = Math.max(largestMain, candidate);
+      const candidatePlaced = placeShelves(
+        items.map(i => i.box), fixedBoxes, horizontal, startX, startY, maxExtent,
+      );
+      const bounds = boundsOf(candidatePlaced);
+      const score = Math.abs(Math.log((bounds.w / bounds.h) / 1.4));
+      const area = bounds.w * bounds.h;
+      if (score < bestScore - 0.0001 || (Math.abs(score - bestScore) <= 0.0001 && area < bestArea)) {
+        bestScore = score;
+        bestArea = area;
+        placed = candidatePlaced;
+      }
+    }
+  }
 
   const childBoxes: Box[] = [];
   items.forEach((item, i) => {
@@ -290,31 +380,45 @@ export function autoFormatDiagram(
   const bandY = topNodes.length ? snap4(Math.max(...placedTop.map(b => b.y + b.h)) + GAP * 2) : ORIGIN;
 
   // Layout each root zone tree bottom-up.
-  const roots = ir.zones.filter(z => !z.parent || !ir.zones.some(p => p.id === z.parent))
-    .sort((a, b) => a.x - b.x || a.y - b.y);
+  const roots = ir.zones.filter(z => !z.parent || !ir.zones.some(p => p.id === z.parent));
   const rootBoxes: { zone: ZoneIR; box: Box }[] = [];
   for (const root of roots) {
     const box = layoutZoneTree(ir, root, originalZones, originalById);
     rootBoxes.push({ zone: root, box });
   }
 
-  // Place root zones in a balanced grid: pack left-to-right, wrap to next row when the
-  // current row would exceed ROOT_COL_WIDTH. This avoids the extreme wide-row layout
-  // for complex diagrams while keeping a deterministic reading order.
-  let rootX = ORIGIN;
-  let rootY = bandY;
-  let rowMaxH = 0;
-  for (const { zone, box } of rootBoxes) {
-    // Wrap to a new row if adding this zone would exceed the target width.
-    if (rootX > ORIGIN && rootX + box.w > ORIGIN + ROOT_COL_WIDTH) {
-      rootX = ORIGIN;
-      rootY = snap4(rootY + rowMaxH + GAP * 2);
-      rowMaxH = 0;
+  // Choose a root grid by measuring actual candidate layouts. This avoids both a
+  // single wide row and an unnecessary single column when zones have uneven sizes.
+  let rootPlaced: Box[] = [];
+  if (rootBoxes.length) {
+    const rootWidths = rootBoxes.map(({ box }) => box.w);
+    const candidates = [...rootWidths, ROOT_COL_WIDTH];
+    for (let i = 0; i < rootBoxes.length; i++) {
+      for (let j = i + 1; j < rootBoxes.length; j++) {
+        candidates.push(rootBoxes[i].box.w + rootBoxes[j].box.w + GAP * 2);
+      }
     }
-    translateSubtree(ir, zone.id, rootX - zone.x, rootY - zone.y);
-    rootX = snap4(rootX + box.w + GAP * 2);
-    rowMaxH = Math.max(rowMaxH, box.h);
+    let bestScore = Infinity;
+    let bestArea = Infinity;
+    for (const candidate of candidates) {
+      const maxWidth = Math.max(...rootWidths, candidate);
+      const placed = placeShelves(
+        rootBoxes.map(({ box }) => box), [], true, ORIGIN, bandY, maxWidth, GAP * 2,
+      );
+      const bounds = boundsOf(placed);
+      const score = Math.abs(Math.log((bounds.w / bounds.h) / 1.4));
+      const area = bounds.w * bounds.h;
+      if (score < bestScore - 0.0001 || (Math.abs(score - bestScore) <= 0.0001 && area < bestArea)) {
+        bestScore = score;
+        bestArea = area;
+        rootPlaced = placed;
+      }
+    }
   }
+  rootBoxes.forEach(({ zone }, index) => {
+    const target = rootPlaced[index];
+    translateSubtree(ir, zone.id, target.x - zone.x, target.y - zone.y);
+  });
 
   const ops: GraphOp[] = [];
   for (const n of ir.nodes) {

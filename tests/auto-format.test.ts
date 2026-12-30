@@ -304,6 +304,14 @@ describe('complex diagram auto format', () => {
     expect(second.changed).toBe(false);
     expect(second.ops).toEqual([]);
   });
+  it('uses two-dimensional packing for complex nested zones', () => {
+    const ir = autoFormatDiagram(complexDiagramFixture()).ir;
+    const apiNodes = ir.nodes.filter(n => n.zone === 'z-ingest-api' && !n.pinned);
+    expect(new Set(apiNodes.map(n => n.x)).size).toBeGreaterThan(1);
+    expect(new Set(apiNodes.map(n => n.y)).size).toBeGreaterThan(1);
+    const rootZones = ir.zones.filter(z => !z.parent);
+    expect(new Set(rootZones.map(z => z.y)).size).toBeGreaterThan(1);
+  });
 
   it('preserves pinned nodes inside zones (they move with their zone but keep size)', () => {
     const source = complexDiagramFixture();
