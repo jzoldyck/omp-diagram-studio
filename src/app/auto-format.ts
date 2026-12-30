@@ -14,9 +14,11 @@ const GAP = 16;
 const PAD = 16;
 const HEADER = 32;
 const ORIGIN = 80;
+// Target max width for root zone grid before wrapping to next row.
+// Chosen so a typical 3-zone diagram fits in 2 columns (~2000px) for a balanced layout.
+const ROOT_COL_WIDTH = 2200;
 
 interface Box { x: number; y: number; w: number; h: number }
-
 /** Size classes: compact 1x for short text, 1.5x for sublabels, 2x for long/multi-line text. */
 function formattedNodeSize(n: NodeIR, measureText: TextWidthMeasurer): { w: number; h: number } {
   const fit = measureNodeFit(n);
@@ -296,11 +298,22 @@ export function autoFormatDiagram(
     rootBoxes.push({ zone: root, box });
   }
 
-  // Place root zones in a row using their FINAL fitted widths.
+  // Place root zones in a balanced grid: pack left-to-right, wrap to next row when the
+  // current row would exceed ROOT_COL_WIDTH. This avoids the extreme wide-row layout
+  // for complex diagrams while keeping a deterministic reading order.
   let rootX = ORIGIN;
+  let rootY = bandY;
+  let rowMaxH = 0;
   for (const { zone, box } of rootBoxes) {
-    translateSubtree(ir, zone.id, rootX - zone.x, bandY - zone.y);
+    // Wrap to a new row if adding this zone would exceed the target width.
+    if (rootX > ORIGIN && rootX + box.w > ORIGIN + ROOT_COL_WIDTH) {
+      rootX = ORIGIN;
+      rootY = snap4(rootY + rowMaxH + GAP * 2);
+      rowMaxH = 0;
+    }
+    translateSubtree(ir, zone.id, rootX - zone.x, rootY - zone.y);
     rootX = snap4(rootX + box.w + GAP * 2);
+    rowMaxH = Math.max(rowMaxH, box.h);
   }
 
   const ops: GraphOp[] = [];

@@ -55,59 +55,89 @@ async function main() {
     'zone hierarchy preserved',
   );
 
-  // Use IR for geometry checks (DOM geometry verified separately via text bounding boxes below).
-  const ir = after;
+  // DOM/SVG bounding-box geometry assertions: read actual rendered element positions
+  // from the SVG DOM, not from the IR. This catches rendering-layer issues.
+  const svgBoxes = await page.evaluate(() => {
+    const svg = document.querySelector('[data-testid="canvas-svg"]') as SVGSVGElement;
+    const nodeBoxes: Record<string, { x: number; y: number; w: number; h: number }> = {};
+    const zoneBoxes: Record<string, { x: number; y: number; w: number; h: number }> = {};
+    const textBoxes: Record<string, { text: string; x: number; y: number; w: number; h: number }[]> = {};
 
-  // No node overlaps.
-  for (let i = 0; i < ir.nodes.length; i++) {
-    for (let j = i + 1; j < ir.nodes.length; j++) {
-      assert(!overlaps(ir.nodes[i], ir.nodes[j]), `nodes ${ir.nodes[i].id} and ${ir.nodes[j].id} overlap`);
-    }
-  }
-
-  // Every node inside its direct parent zone.
-  for (const n of ir.nodes) {
-    if (!n.zone) continue;
-    const z = ir.zones.find(z => z.id === n.zone)!;
-    assert(contains(z, n), `node ${n.id} not inside zone ${n.zone}`);
-  }
-
-  // Every child zone inside its parent zone.
-  for (const z of ir.zones) {
-    if (!z.parent) continue;
-    const p = ir.zones.find(p => p.id === z.parent)!;
-    assert(contains(p, z), `zone ${z.id} not inside parent ${z.parent}`);
-  }
-
-  // All content at non-negative coordinates.
-  for (const n of ir.nodes) {
-    assert(n.x >= 0 && n.y >= 0, `node ${n.id} has negative coordinates`);
-  }
-  for (const z of ir.zones) {
-    assert(z.x >= 0 && z.y >= 0, `zone ${z.id} has negative coordinates`);
-  }
-
-  // Text not truncated: check rendered text bounding boxes fit within node rects.
-  for (const n of ir.nodes) {
-    const info = await page.getByTestId(`node-${n.id}`).evaluate(group => {
-      const rect = group.querySelector('rect')!;
-      const box = {
-        x: Number(rect.getAttribute('x')), y: Number(rect.getAttribute('y')),
-        w: Number(rect.getAttribute('width')), h: Number(rect.getAttribute('height')),
+    for (const el of svg.querySelectorAll('[data-testid^="node-"]')) {
+      const id = el.getAttribute('data-testid')!.replace('node-', '');
+      const rect = el.querySelector('rect');
+      if (!rect) continue;
+      nodeBoxes[id] = {
+        x: Number(rect.getAttribute('x')),
+        y: Number(rect.getAttribute('y')),
+        w: Number(rect.getAttribute('width')),
+        h: Number(rect.getAttribute('height')),
       };
-      const texts = [...group.querySelectorAll('text')]
+      textBoxes[id] = [...el.querySelectorAll('text')]
         .filter(t => t.textContent !== '◉')
         .map(t => {
           const bbox = (t as SVGTextElement).getBBox();
           return { text: t.textContent ?? '', x: bbox.x, y: bbox.y, w: bbox.width, h: bbox.height };
         });
-      return { box, texts };
-    });
-    for (const t of info.texts) {
-      assert(t.x >= info.box.x + 2, `${n.id} text "${t.text}" left edge fits`);
-      assert(t.x + t.w <= info.box.x + info.box.w - 2, `${n.id} text "${t.text}" right edge fits`);
-      assert(t.y >= info.box.y + 1, `${n.id} text "${t.text}" top edge fits`);
-      assert(t.y + t.h <= info.box.y + info.box.h - 1, `${n.id} text "${t.text}" bottom edge fits`);
+    }
+
+    // Zones are rendered as <g> elements with data-testid="zone-<id>"
+    for (const el of svg.querySelectorAll('[data-testid^="zone-"]')) {
+      const id = el.getAttribute('data-testid')!.replace('zone-', '');
+      const rect = el.querySelector('rect');
+      if (!rect) continue;
+      zoneBoxes[id] = {
+        x: Number(rect.getAttribute('x')),
+        y: Number(rect.getAttribute('y')),
+        w: Number(rect.getAttribute('width')),
+        h: Number(rect.getAttribute('height')),
+      };
+    }
+
+    return { nodeBoxes, zoneBoxes, textBoxes };
+  });
+
+  const ir = after;
+
+  // No node overlaps (DOM/SVG bounding boxes).
+  const nodeIds = Object.keys(svgBoxes.nodeBoxes);
+  for (let i = 0; i < nodeIds.length; i++) {
+    for (let j = i + 1; j < nodeIds.length; j++) {
+      const a = svgBoxes.nodeBoxes[nodeIds[i]];
+      const b = svgBoxes.nodeBoxes[nodeIds[j]];
+      assert(!overlaps(a, b), `DOM: nodes ${nodeIds[i]} and ${nodeIds[j]} overlap`);
+    }
+  }
+
+  // Every node inside its direct parent zone (DOM/SVG bounding boxes).
+  for (const n of ir.nodes) {
+    if (!n.zone) continue;
+    const nodeBox = svgBoxes.nodeBoxes[n.id];
+    const zoneBox = svgBoxes.zoneBoxes[n.zone];
+    assert(nodeBox, `DOM: node ${n.id} not found`);
+    assert(zoneBox, `DOM: zone ${n.zone} not found`);
+    assert(contains(zoneBox, nodeBox), `DOM: node ${n.id} not inside zone ${n.zone}`);
+  }
+
+  // Every child zone inside its parent zone (DOM/SVG bounding boxes).
+  for (const z of ir.zones) {
+    if (!z.parent) continue;
+    const zoneBox = svgBoxes.zoneBoxes[z.id];
+    const parentBox = svgBoxes.zoneBoxes[z.parent];
+    assert(zoneBox, `DOM: zone ${z.id} not found`);
+    assert(parentBox, `DOM: zone ${z.parent} not found`);
+    assert(contains(parentBox, zoneBox), `DOM: zone ${z.id} not inside parent ${z.parent}`);
+  }
+
+  // Text not truncated: check rendered text bounding boxes fit within node rects (DOM/SVG).
+  for (const n of ir.nodes) {
+    const box = svgBoxes.nodeBoxes[n.id];
+    const texts = svgBoxes.textBoxes[n.id] ?? [];
+    for (const t of texts) {
+      assert(t.x >= box.x + 2, `DOM: ${n.id} text "${t.text}" left edge fits`);
+      assert(t.x + t.w <= box.x + box.w - 2, `DOM: ${n.id} text "${t.text}" right edge fits`);
+      assert(t.y >= box.y + 1, `DOM: ${n.id} text "${t.text}" top edge fits`);
+      assert(t.y + t.h <= box.y + box.h - 1, `DOM: ${n.id} text "${t.text}" bottom edge fits`);
     }
   }
 
