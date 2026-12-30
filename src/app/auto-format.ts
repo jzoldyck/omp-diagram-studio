@@ -2,7 +2,7 @@ import type { DiagramIR, GraphOp, NodeIR, ZoneIR } from '../core/ir';
 import {
   MIN_ZONE_H, MIN_ZONE_W,
   applyOps, computeNodeTypography, computeZoneTypography, descendantZoneIds,
-  measureNodeFit, snap4,
+  measureNodeFit, snap4, textWidthBudget,
 } from '../core/ir';
 import { measureCompactSelectionSize } from './selection-layout';
 
@@ -31,6 +31,16 @@ function formattedNodeSize(n: NodeIR, measureText: TextWidthMeasurer): { w: numb
     for (let i = 0; i < 64; i++) {
       const typo = computeNodeTypography({ ...n, w, h });
       if (typo.labelLines.join('\n') === n.label.trim() && typo.subLines.join('\n') === (n.sublabel ?? '').trim()) break;
+      w += 4;
+    }
+    // Ensure text width budget fits within node bounds (w - 24).
+    for (let i = 0; i < 64; i++) {
+      const typo = computeNodeTypography({ ...n, w, h });
+      const textFits = [...typo.labelLines, ...typo.subLines].every(line => {
+        const mono = typo.subLines.includes(line);
+        return textWidthBudget(line, mono ? typo.subSize : typo.labelSize, mono) <= w - 24;
+      });
+      if (textFits) break;
       w += 4;
     }
     return { w, h };
@@ -387,8 +397,12 @@ export function autoFormatDiagram(
     rootBoxes.push({ zone: root, box });
   }
 
-  // Choose a root grid by measuring actual candidate layouts. This avoids both a
-  // single wide row and an unnecessary single column when zones have uneven sizes.
+  // Choose a root grid by measuring actual candidate layouts. For diagrams within
+  // the complexity budget, target a 1.4 aspect ratio. For over-budget diagrams
+  // (>24 nodes or >3 root zones), prioritize compact canvas extent to reduce
+  // connector lengths and whitespace.
+  const overBudget = ir.nodes.length > 24 || roots.length > 3;
+  const targetAspect = overBudget ? 1.0 : 1.4;
   let rootPlaced: Box[] = [];
   if (rootBoxes.length) {
     const rootWidths = rootBoxes.map(({ box }) => box.w);
@@ -406,7 +420,7 @@ export function autoFormatDiagram(
         rootBoxes.map(({ box }) => box), [], true, ORIGIN, bandY, maxWidth, GAP * 2,
       );
       const bounds = boundsOf(placed);
-      const score = Math.abs(Math.log((bounds.w / bounds.h) / 1.4));
+      const score = Math.abs(Math.log((bounds.w / bounds.h) / targetAspect));
       const area = bounds.w * bounds.h;
       if (score < bestScore - 0.0001 || (Math.abs(score - bestScore) <= 0.0001 && area < bestArea)) {
         bestScore = score;

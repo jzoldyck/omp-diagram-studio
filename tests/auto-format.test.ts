@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { applyOps, computeNodeTypography, invertOps, type DiagramIR, type NodeIR, type ZoneIR } from '../src/core/ir';
+import { applyOps, computeNodeTypography, computeZoneTypography, invertOps, textWidthBudget, type DiagramIR, type NodeIR, type ZoneIR } from '../src/core/ir';
 import { autoFormatDiagram, formatSelection } from '../src/app/auto-format';
+import { routeAll } from '../src/core/router';
 import { STARTERS } from '../src/app/starters';
 import { complexDiagramFixture } from './fixtures/complex-diagram';
 
@@ -332,6 +333,124 @@ describe('complex diagram auto format', () => {
     expect(result.ir.nodes.map(n => [n.id, n.label, n.sublabel])).toEqual(
       source.nodes.map(n => [n.id, n.label, n.sublabel]),
     );
+  });
+
+  it('keeps all geometry on the 4px grid and gives zone headers clear space', () => {
+    const source = complexDiagramFixture();
+    const ir = autoFormatDiagram(source).ir;
+    for (const item of [...ir.nodes, ...ir.zones]) {
+      expect(item.x % 4, `${item.id} x`).toBe(0);
+      expect(item.y % 4, `${item.id} y`).toBe(0);
+      expect(item.w % 4, `${item.id} width`).toBe(0);
+      expect(item.h % 4, `${item.id} height`).toBe(0);
+    }
+    for (const zone of ir.zones) {
+      const children = [
+        ...ir.nodes.filter(n => n.zone === zone.id),
+        ...ir.zones.filter(z => z.parent === zone.id),
+      ];
+      if (!children.length) continue;
+      const firstChildY = Math.min(...children.map(child => child.y));
+      const headerSize = computeZoneTypography(zone, Boolean(zone.parent || zone.icon || zone.meta || zone.cutout || zone.points?.length));
+      // Eyebrow baseline is zone.y + 13; its mask ends around zone.y + 16.
+      expect(firstChildY - (zone.y + 16)).toBeGreaterThanOrEqual(16);
+      expect(headerSize.headerH).toBeGreaterThanOrEqual(24);
+    }
+  });
+
+  it('keeps every rendered text line inside node bounds without wrapping content away', () => {
+    const source = complexDiagramFixture();
+    const ir = autoFormatDiagram(source).ir;
+    expect(ir.nodes.length).toBeGreaterThanOrEqual(30);
+    for (const n of ir.nodes) {
+      const typo = computeNodeTypography(n);
+      expect(typo.labelLines.join('\n'), `${n.id} label lines`).toBe(n.label.trim());
+      expect(typo.subLines.join('\n'), `${n.id} sublabel lines`).toBe((n.sublabel ?? '').trim());
+      // Browser measurement is covered by E2E; this checks the shared typography budget.
+      for (const line of [...typo.labelLines, ...typo.subLines]) {
+        const mono = typo.subLines.includes(line);
+        expect(textWidthBudget(line, mono ? typo.subSize : typo.labelSize, mono)).toBeLessThanOrEqual(n.w - 24);
+      }
+    }
+  });
+
+  it('uses balanced root shelves instead of one excessively wide row', () => {
+    const ir = autoFormatDiagram(complexDiagramFixture()).ir;
+    const roots = ir.zones.filter(z => !z.parent);
+    const minX = Math.min(...roots.map(z => z.x));
+    const minY = Math.min(...roots.map(z => z.y));
+    const maxX = Math.max(...roots.map(z => z.x + z.w));
+    const maxY = Math.max(...roots.map(z => z.y + z.h));
+    const extent = { w: maxX - minX, h: maxY - minY };
+    const rootArea = roots.reduce((sum, z) => sum + z.w * z.h, 0);
+    const spaceUsage = rootArea / (extent.w * extent.h);
+    // A single wide row has poor vertical space usage; a single tall column has poor
+    // horizontal usage. The balanced two-shelf layout must use the canvas efficiently.
+    expect(extent.w / extent.h).toBeGreaterThan(0.8);
+    expect(extent.w / extent.h).toBeLessThan(2.4);
+    expect(spaceUsage).toBeGreaterThan(0.55);
+    expect(new Set(roots.map(z => z.y)).size).toBeGreaterThan(1);
+  });
+
+  it('uses compact square packing for over-budget diagrams', () => {
+    const ir = autoFormatDiagram(complexDiagramFixture()).ir;
+    const roots = ir.zones.filter(z => !z.parent);
+    const minX = Math.min(...roots.map(z => z.x));
+    const minY = Math.min(...roots.map(z => z.y));
+    const maxX = Math.max(...roots.map(z => z.x + z.w));
+    const maxY = Math.max(...roots.map(z => z.y + z.h));
+    const extent = { w: maxX - minX, h: maxY - minY };
+    // Over-budget diagrams (>24 nodes) use compact square packing (aspect ~1.0)
+    // instead of the 1.4 target for standard diagrams. This reduces canvas
+    // extent and connector lengths.
+    const aspect = extent.w / extent.h;
+    expect(aspect).toBeGreaterThan(0.85);
+    expect(aspect).toBeLessThan(1.15);
+    // Root zones should form a compact 2x2-like grid, not a wide row.
+    expect(extent.w).toBeLessThan(1600);
+    expect(extent.h).toBeLessThan(1600);
+  });
+
+  it('avoids connector paths through unrelated nodes using the existing router', () => {
+    const ir = autoFormatDiagram(complexDiagramFixture()).ir;
+    const { routes, violations } = routeAll(ir);
+    // The baseline at origin/main has zero router violations on this fixture.
+    // The formatter must not introduce any new geometry violations.
+    expect(violations).toEqual([]);
+    for (const edge of ir.edges) {
+      const route = routes.get(edge.id)!;
+      // All routes remain orthogonal (no diagonal segments).
+      for (let i = 0; i < route.pts.length - 1; i++) {
+        const a = route.pts[i];
+        const b = route.pts[i + 1];
+        const orthogonal = Math.abs(a.x - b.x) < 0.5 || Math.abs(a.y - b.y) < 0.5;
+        expect(orthogonal, `${edge.id} has diagonal segment`).toBe(true);
+      }
+      // Routes that cross unrelated nodes must be marked as dashed transit (rule 5).
+      // The router's violations array being empty confirms no unavoidable overlaps
+      // or label collisions remain.
+      if (!route.dashedTransit) {
+        for (let i = 0; i < route.pts.length - 1; i++) {
+          const a = route.pts[i];
+          const b = route.pts[i + 1];
+          const horizontal = Math.abs(a.y - b.y) < 0.5;
+          for (const n of ir.nodes) {
+            if (n.id === edge.source || n.id === edge.target) continue;
+            if (horizontal) {
+              const y = a.y;
+              const lo = Math.min(a.x, b.x), hi = Math.max(a.x, b.x);
+              const intersects = y > n.y && y < n.y + n.h && lo < n.x + n.w && hi > n.x;
+              expect(intersects, `${edge.id} solid segment at y=${y} crosses ${n.id}`).toBe(false);
+            } else {
+              const x = a.x;
+              const lo = Math.min(a.y, b.y), hi = Math.max(a.y, b.y);
+              const intersects = x > n.x && x < n.x + n.w && lo < n.y + n.h && hi > n.y;
+              expect(intersects, `${edge.id} solid segment at x=${x} crosses ${n.id}`).toBe(false);
+            }
+          }
+        }
+      }
+    }
   });
 
   it('produces exact undo/redo through graph ops on the complex fixture', () => {
