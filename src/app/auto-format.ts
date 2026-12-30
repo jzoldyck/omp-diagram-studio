@@ -8,11 +8,7 @@ import { measureCompactSelectionSize } from './selection-layout';
 
 export type TextWidthMeasurer = (text: string, fontSize: number, mono: boolean) => number;
 
-export interface AutoFormatResult {
-  ir: DiagramIR;
-  ops: GraphOp[];
-  changed: boolean;
-}
+export interface AutoFormatResult { ir: DiagramIR; ops: GraphOp[]; changed: boolean }
 
 const GAP = 16;
 const PAD = 16;
@@ -60,7 +56,6 @@ function zoneHeader(zone: ZoneIR): number {
 
 function placeRow(items: Box[], horizontal: boolean, x: number, y: number): Box[] {
   let cursor = horizontal ? x : y;
-  // Horizontal rows share y; vertical columns share x. The cross axis is the fixed coordinate.
   const cross = horizontal ? y : x;
   return items.map(item => {
     const placed = horizontal
@@ -69,24 +64,6 @@ function placeRow(items: Box[], horizontal: boolean, x: number, y: number): Box[
     cursor += (horizontal ? item.w : item.h) + GAP;
     return placed;
   });
-}
-
-// Explicit vertical packer: x is fixed at the column's left edge, y advances by each node's height.
-function packVertical(items: Box[], x: number, y: number): Box[] {
-  let cursor = y;
-  return items.map(item => {
-    const placed = { ...item, x, y: snap4(cursor) };
-    cursor += item.h + GAP;
-    return placed;
-  });
-}
-
-// Vertical packing starts at the zone's top content edge; horizontal packing starts at its left
-// content edge. The cross axis is the other content edge, never the packing cursor axis.
-function packInZone(items: Box[], horizontal: boolean, zone: ZoneIR): Box[] {
-  const x = snap4(zone.x + PAD);
-  const y = snap4(zone.y + zoneHeader(zone));
-  return horizontal ? placeRow(items, true, x, y) : packVertical(items, x, y);
 }
 
 function boundsOf(boxes: Box[]): Box {
@@ -104,8 +81,7 @@ function boxesOverlap(a: Box, b: Box): boolean {
 /**
  * Pack movable boxes along one axis while avoiding fixed obstacles. For horizontal packing,
  * each box is placed at the first x position (scanning left to right) where it does not
- * overlap any fixed box; for vertical packing, scan top to bottom. This keeps selected
- * nodes from overlapping unselected/pinned siblings while preserving reading order.
+ * overlap any fixed box; for vertical packing, scan top to bottom.
  */
 function packAroundFixed(
   movable: Box[],
@@ -121,7 +97,6 @@ function packAroundFixed(
     let candidate: Box;
     if (horizontal) {
       candidate = { ...item, x: snap4(cursor), y: cross };
-      // Advance cursor until no overlap with any fixed box.
       let guard = 0;
       while (fixed.some(f => boxesOverlap(candidate, f)) && guard++ < 200) {
         cursor = snap4(candidate.x + item.w + GAP);
@@ -160,10 +135,138 @@ function translateSubtree(ir: DiagramIR, rootId: string, dx: number, dy: number)
 }
 
 /**
- * Deterministic, model-free whole-diagram formatter. Nodes are sized from their text, siblings are
- * packed in spatial order along each zone's direction, and zones are fitted bottom-up. Pinned nodes
- * keep their size and position. Returns update_node/update_zone ops so App's existing mutate/history
- * path provides undo/redo without changing pinned flags, edges, text, styles, or hierarchy.
+ * Recursively layout a zone and all its descendants bottom-up.
+ * Returns the zone's final bounding box after fitting.
+ */
+function layoutZoneTree(
+  ir: DiagramIR,
+  zone: ZoneIR,
+  originalZones: Map<string, ZoneIR>,
+  originalById: Map<string, NodeIR>,
+): Box {
+  const horizontal = zone.layoutDirection !== 'vertical';
+
+  // Sort by ORIGINAL positions (from source) so the packing order is stable and idempotent.
+  // Original positions never change between format passes.
+  const childZones = directChildren(ir, zone.id).zones
+    .sort((a, b) => {
+      const aa = originalZones.get(a.id)!;
+      const bb = originalZones.get(b.id)!;
+      return horizontal ? aa.x - bb.x || aa.y - bb.y : aa.y - bb.y || aa.x - bb.x;
+    });
+  const directNodes = directChildren(ir, zone.id).nodes
+    .sort((a, b) => {
+      const aa = originalById.get(a.id)!;
+      const bb = originalById.get(b.id)!;
+      return horizontal ? aa.x - bb.x || aa.y - bb.y : aa.y - bb.y || aa.x - bb.x;
+    });
+
+  // First recursively layout all child zones to get their final sizes.
+  const childZoneBoxes: { zone: ZoneIR; box: Box }[] = [];
+  for (const cz of childZones) {
+    const finalBox = layoutZoneTree(ir, cz, originalZones, originalById);
+    childZoneBoxes.push({ zone: cz, box: finalBox });
+  }
+
+  // Pack all direct children (child zones + movable nodes) along the zone's direction.
+  // Pinned nodes are fixed obstacles and are NOT part of the packing order.
+  const pinnedNodes = directNodes.filter(n => n.pinned);
+  const movableNodes = directNodes.filter(n => !n.pinned);
+
+  const fixedBoxes: Box[] = pinnedNodes.map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
+
+  // Build item list: child zones and movable nodes interleaved by ORIGINAL position.
+  const items: { kind: 'zone' | 'node'; id: string; box: Box }[] = [
+    ...childZoneBoxes.map(c => ({ kind: 'zone' as const, id: c.zone.id, box: c.box })),
+    ...movableNodes.map(n => {
+      const orig = originalById.get(n.id)!;
+      return { kind: 'node' as const, id: n.id, box: { x: orig.x, y: orig.y, w: n.w, h: n.h } };
+    }),
+  ];
+
+  // Sort items by their ORIGINAL spatial position (stable across format passes).
+  items.sort((a, b) => {
+    const ao = a.kind === 'zone' ? originalZones.get(a.id)! : originalById.get(a.id)!;
+    const bo = b.kind === 'zone' ? originalZones.get(b.id)! : originalById.get(b.id)!;
+    return horizontal ? ao.x - bo.x || ao.y - bo.y : ao.y - bo.y || ao.x - bo.x;
+  });
+  // Pack at the zone's CURRENT origin, then fit the zone around all children (including pinned).
+  // The zone's final position is determined by the fit, making the result idempotent.
+  const startX = snap4(zone.x + PAD);
+  const startY = snap4(zone.y + zoneHeader(zone));
+  const placed = fixedBoxes.length
+    ? packAroundFixed(items.map(i => i.box), fixedBoxes, startX, startY, horizontal)
+    : placeRow(items.map(i => i.box), horizontal, startX, startY);
+
+  const childBoxes: Box[] = [];
+  items.forEach((item, i) => {
+    const target = placed[i];
+    if (item.kind === 'zone') {
+      const child = ir.zones.find(z => z.id === item.id)!;
+      translateSubtree(ir, child.id, target.x - child.x, target.y - child.y);
+      childBoxes.push({ x: target.x, y: target.y, w: child.w, h: child.h });
+    } else {
+      const n = ir.nodes.find(node => node.id === item.id)!;
+      Object.assign(n, { x: target.x, y: target.y });
+      childBoxes.push({ x: target.x, y: target.y, w: n.w, h: n.h });
+    }
+  });
+  // Include pinned nodes in the fit bounds at their current positions.
+  for (const n of pinnedNodes) {
+    childBoxes.push({ x: n.x, y: n.y, w: n.w, h: n.h });
+  }
+  // Fit the zone around all its direct children.
+  // The zone's position is determined by the fit (not by its previous position),
+  // so the result is stable across format passes.
+  if (childBoxes.length) {
+    const b = boundsOf(childBoxes);
+    const x = snap4(b.x - PAD);
+    const y = snap4(b.y - zoneHeader(zone));
+    Object.assign(zone, {
+      x, y,
+      w: Math.max(MIN_ZONE_W, snap4(b.x + b.w + PAD - x)),
+      h: Math.max(MIN_ZONE_H, snap4(b.y + b.h + PAD - y)),
+    });
+
+    // After fitting, re-pack children relative to the NEW zone origin so that
+    // the next format pass sees the same relative layout.
+    const newStartX = snap4(zone.x + PAD);
+    const newStartY = snap4(zone.y + zoneHeader(zone));
+    const deltaX = newStartX - startX;
+    const deltaY = newStartY - startY;
+    if (deltaX || deltaY) {
+      // Shift all placed children and pinned nodes by the zone's position delta.
+      for (const box of childBoxes) {
+        box.x = snap4(box.x + deltaX);
+        box.y = snap4(box.y + deltaY);
+      }
+      for (const n of pinnedNodes) {
+        n.x = snap4(n.x + deltaX);
+        n.y = snap4(n.y + deltaY);
+      }
+      // Also shift child zones (their subtrees were already translated above)
+      items.forEach(item => {
+        if (item.kind === 'zone') {
+          const child = ir.zones.find(z => z.id === item.id)!;
+          translateSubtree(ir, child.id, deltaX, deltaY);
+        } else {
+          const n = ir.nodes.find(node => node.id === item.id)!;
+          n.x = snap4(n.x + deltaX);
+          n.y = snap4(n.y + deltaY);
+        }
+      });
+    }
+  }
+
+  return { x: zone.x, y: zone.y, w: zone.w, h: zone.h };
+}
+
+/**
+ * Deterministic, model-free whole-diagram formatter. Nodes are sized from their text, zones are
+ * laid out bottom-up (children packed inside parent, parent fitted around children), and root
+ * zones are placed in a row using their final fitted widths. Pinned nodes keep their size and
+ * position and act as fixed obstacles during packing. Returns update_node/update_zone ops so
+ * App's existing mutate/history path provides undo/redo.
  */
 export function autoFormatDiagram(
   source: DiagramIR,
@@ -174,77 +277,30 @@ export function autoFormatDiagram(
     if (!n.pinned) Object.assign(n, formattedNodeSize(n, measureText));
   }
 
-  const zoneById = new Map(ir.zones.map(z => [z.id, z]));
   const originalZones = new Map(source.zones.map(z => [z.id, z]));
   const originalById = new Map(source.nodes.map(n => [n.id, n]));
-  const depth = (z: ZoneIR) => descendantZoneIds(ir.zones, z.id).size;
-  const orderedZones = [...ir.zones].sort((a, b) => depth(b) - depth(a));
 
-  // Lay out roots at their final positions first, then pack children bottom-up inside each root.
+  // Layout top-level nodes first.
   const topNodes = directChildren(ir, null).nodes.filter(n => !n.pinned)
     .sort((a, b) => a.x - b.x || a.y - b.y);
   const placedTop = placeRow(topNodes.map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h })), true, ORIGIN, ORIGIN);
   topNodes.forEach((n, i) => Object.assign(n, { x: placedTop[i].x, y: placedTop[i].y }));
   const bandY = topNodes.length ? snap4(Math.max(...placedTop.map(b => b.y + b.h)) + GAP * 2) : ORIGIN;
-  const roots = ir.zones.filter(z => !z.parent || !zoneById.has(z.parent))
+
+  // Layout each root zone tree bottom-up.
+  const roots = ir.zones.filter(z => !z.parent || !ir.zones.some(p => p.id === z.parent))
     .sort((a, b) => a.x - b.x || a.y - b.y);
-  let rootX = ORIGIN;
-  for (const zone of roots) {
-    translateSubtree(ir, zone.id, rootX - zone.x, bandY - zone.y);
-    rootX = snap4(rootX + zone.w + GAP * 2);
+  const rootBoxes: { zone: ZoneIR; box: Box }[] = [];
+  for (const root of roots) {
+    const box = layoutZoneTree(ir, root, originalZones, originalById);
+    rootBoxes.push({ zone: root, box });
   }
 
-  // Bottom-up: lay out each zone's direct children in its declared direction, then fit the zone
-  // around them. Child zone positions are absolute and move with their own descendants.
-  for (const zone of [...orderedZones].reverse()) {
-    const horizontal = zone.layoutDirection !== 'vertical';
-    const childZones = directChildren(ir, zone.id).zones
-      .sort((a, b) => {
-        const aa = originalZones.get(a.id)!;
-        const bb = originalZones.get(b.id)!;
-        return horizontal ? aa.x - bb.x || aa.y - bb.y : aa.y - bb.y || aa.x - bb.x;
-      });
-    const directNodes = directChildren(ir, zone.id).nodes
-      .filter(n => !n.pinned)
-      .sort((a, b) => {
-        const aa = originalById.get(a.id)!;
-        const bb = originalById.get(b.id)!;
-        return horizontal ? aa.x - bb.x || aa.y - bb.y : aa.y - bb.y || aa.x - bb.x;
-      });
-    const items: { kind: 'zone' | 'node'; id: string; box: Box }[] = [
-      ...childZones.map(z => ({ kind: 'zone' as const, id: z.id, box: { x: z.x, y: z.y, w: z.w, h: z.h } })),
-      ...directNodes.map(n => {
-        const original = originalById.get(n.id)!;
-        return { kind: 'node' as const, id: n.id, box: { x: original.x, y: original.y, w: n.w, h: n.h } };
-      }),
-    ];
-    const placed = packInZone(items.map(i => i.box), horizontal, zone);
-    const childBoxes: Box[] = [];
-    items.forEach((item, i) => {
-      const target = placed[i];
-      if (item.kind === 'zone') {
-        const child = zoneById.get(item.id)!;
-        translateSubtree(ir, child.id, target.x - child.x, target.y - child.y);
-        childBoxes.push({ x: target.x, y: target.y, w: child.w, h: child.h });
-      } else {
-        const n = ir.nodes.find(node => node.id === item.id)!;
-        Object.assign(n, { x: target.x, y: target.y });
-        childBoxes.push({ x: target.x, y: target.y, w: n.w, h: n.h });
-      }
-    });
-    for (const n of directChildren(ir, zone.id).nodes.filter(n => n.pinned)) {
-      childBoxes.push({ x: n.x, y: n.y, w: n.w, h: n.h });
-    }
-    if (childBoxes.length) {
-      const b = boundsOf(childBoxes);
-      const x = snap4(b.x - PAD);
-      const y = snap4(b.y - zoneHeader(zone));
-      Object.assign(zone, {
-        x, y,
-        w: Math.max(MIN_ZONE_W, snap4(b.x + b.w + PAD - x)),
-        h: Math.max(MIN_ZONE_H, snap4(b.y + b.h + PAD - y)),
-      });
-    }
+  // Place root zones in a row using their FINAL fitted widths.
+  let rootX = ORIGIN;
+  for (const { zone, box } of rootBoxes) {
+    translateSubtree(ir, zone.id, rootX - zone.x, bandY - zone.y);
+    rootX = snap4(rootX + box.w + GAP * 2);
   }
 
   const ops: GraphOp[] = [];
@@ -267,8 +323,7 @@ export function autoFormatDiagram(
 /**
  * Format only the selected elements. Selected nodes are re-sized and packed along their parent
  * zone's direction; selected zones are moved as a group. Unselected and pinned elements keep their
- * position and size. Parent zones of selected nodes are refit to contain them. Returns ops for the
- * existing mutate/history path so undo/redo works.
+ * position and size. Parent zones of selected nodes are refit to contain them.
  */
 export function formatSelection(
   source: DiagramIR,
@@ -281,14 +336,12 @@ export function formatSelection(
   const originalById = new Map(source.nodes.map(n => [n.id, n]));
   const originalZones = new Map(source.zones.map(z => [z.id, z]));
 
-  // Re-size selected, unpinned nodes from their text.
   for (const n of ir.nodes) {
     if (selected.has(n.id) && !n.pinned) {
       Object.assign(n, formattedNodeSize(n, measureText));
     }
   }
 
-  // Group selected nodes by parent zone and pack each group along the zone's direction.
   const selectedNodesByZone = new Map<string | null, NodeIR[]>();
   for (const n of ir.nodes) {
     if (!selected.has(n.id) || n.pinned) continue;
@@ -309,12 +362,9 @@ export function formatSelection(
     const boxes = nodes.map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
     let placed: Box[];
     if (zone) {
-      // Pack selected nodes around unselected/pinned siblings to avoid overlaps.
-      // First collect all fixed (unselected or pinned) siblings in this zone.
       const fixedBoxes: Box[] = ir.nodes
         .filter(n => n.zone === zoneId && (!selected.has(n.id) || n.pinned))
         .map(n => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
-      // Determine content start: leftmost of fixed boxes and zone padding.
       const contentStartX = fixedBoxes.length
         ? Math.min(zone.x + PAD, ...fixedBoxes.map(b => b.x))
         : zone.x + PAD;
@@ -323,7 +373,6 @@ export function formatSelection(
         ? packAroundFixed(boxes, fixedBoxes, contentStartX, contentStartY, true)
         : packAroundFixed(boxes, fixedBoxes, contentStartX, contentStartY, false);
     } else {
-      // Top-level selected nodes: pack horizontally starting at the leftmost selected node.
       const startX = Math.min(...boxes.map(b => b.x));
       const startY = Math.min(...boxes.map(b => b.y));
       placed = placeRow(boxes, true, startX, startY);
@@ -331,7 +380,6 @@ export function formatSelection(
     nodes.forEach((n, i) => Object.assign(n, { x: placed[i].x, y: placed[i].y }));
   }
 
-  // Move selected zones as a group, preserving their relative positions.
   const selectedZones = ir.zones.filter(z => selected.has(z.id));
   if (selectedZones.length) {
     selectedZones.sort((a, b) => {
@@ -348,7 +396,6 @@ export function formatSelection(
     }
   }
 
-  // Refit parent zones of moved nodes so they contain all (selected + unselected + pinned) children.
   const affectedZoneIds = new Set<string>();
   for (const n of ir.nodes) {
     if (selected.has(n.id) && n.zone) affectedZoneIds.add(n.zone);

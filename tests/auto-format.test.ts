@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { applyOps, computeNodeTypography, invertOps, type DiagramIR, type NodeIR } from '../src/core/ir';
+import { applyOps, computeNodeTypography, invertOps, type DiagramIR, type NodeIR, type ZoneIR } from '../src/core/ir';
 import { autoFormatDiagram, formatSelection } from '../src/app/auto-format';
 import { STARTERS } from '../src/app/starters';
+import { complexDiagramFixture } from './fixtures/complex-diagram';
 
 const node = (id: string, label: string, x: number, y: number, extra: Partial<NodeIR> = {}): NodeIR => ({
   id, label, role: 'backend', x, y, w: 160, h: 72, pinned: false, zone: null, ...extra,
@@ -240,5 +241,108 @@ describe('format selection', () => {
         expect(textWidth).toBeLessThanOrEqual(n.w - 24);
       }
     }
+  });
+});
+
+describe('complex diagram auto format', () => {
+  const overlaps = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) =>
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+  const contains = (outer: { x: number; y: number; w: number; h: number }, inner: { x: number; y: number; w: number; h: number }) =>
+    inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
+
+  it('lays out 46 nodes across 11 nested zones without any node overlaps', () => {
+    const result = autoFormatDiagram(complexDiagramFixture());
+    const ir = result.ir;
+    expect(ir.nodes.length).toBe(46);
+    expect(ir.zones.length).toBe(11);
+
+    // No two nodes overlap (including pinned vs movable).
+    for (let i = 0; i < ir.nodes.length; i++) {
+      for (let j = i + 1; j < ir.nodes.length; j++) {
+        expect(overlaps(ir.nodes[i], ir.nodes[j]), `${ir.nodes[i].id} overlaps ${ir.nodes[j].id}`).toBe(false);
+      }
+    }
+  });
+
+  it('keeps every node inside its direct parent zone', () => {
+    const result = autoFormatDiagram(complexDiagramFixture());
+    const ir = result.ir;
+    for (const n of ir.nodes) {
+      if (!n.zone) continue;
+      const z = ir.zones.find(z => z.id === n.zone)!;
+      expect(contains(z, n), `${n.id} not inside zone ${n.zone}`).toBe(true);
+    }
+  });
+
+  it('keeps every child zone inside its parent zone', () => {
+    const result = autoFormatDiagram(complexDiagramFixture());
+    const ir = result.ir;
+    for (const z of ir.zones) {
+      if (!z.parent) continue;
+      const p = ir.zones.find(p => p.id === z.parent)!;
+      expect(contains(p, z), `zone ${z.id} not inside parent ${z.parent}`).toBe(true);
+    }
+  });
+
+  it('places all content at non-negative coordinates near the origin', () => {
+    const result = autoFormatDiagram(complexDiagramFixture());
+    const ir = result.ir;
+    for (const n of ir.nodes) {
+      expect(n.x).toBeGreaterThanOrEqual(0);
+      expect(n.y).toBeGreaterThanOrEqual(0);
+    }
+    for (const z of ir.zones) {
+      expect(z.x).toBeGreaterThanOrEqual(0);
+      expect(z.y).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('is idempotent on the complex fixture', () => {
+    const first = autoFormatDiagram(complexDiagramFixture());
+    const second = autoFormatDiagram(first.ir);
+    expect(second.changed).toBe(false);
+    expect(second.ops).toEqual([]);
+  });
+
+  it('preserves pinned nodes inside zones (they move with their zone but keep size)', () => {
+    const source = complexDiagramFixture();
+    const result = autoFormatDiagram(source);
+    for (const n of source.nodes.filter(n => n.pinned)) {
+      const after = result.ir.nodes.find(a => a.id === n.id)!;
+      expect(after.pinned).toBe(true);
+      expect(after.w).toBe(n.w);
+      expect(after.h).toBe(n.h);
+    }
+  });
+
+  it('preserves all text, edges, and zone hierarchy on the complex fixture', () => {
+    const source = complexDiagramFixture();
+    const result = autoFormatDiagram(source);
+    expect(result.ir.edges).toEqual(source.edges);
+    expect(result.ir.zones.map(z => [z.id, z.parent])).toEqual(source.zones.map(z => [z.id, z.parent]));
+    expect(result.ir.nodes.map(n => [n.id, n.label, n.sublabel])).toEqual(
+      source.nodes.map(n => [n.id, n.label, n.sublabel]),
+    );
+  });
+
+  it('produces exact undo/redo through graph ops on the complex fixture', () => {
+    const source = complexDiagramFixture();
+    const first = autoFormatDiagram(source);
+    const undone = applyOps(first.ir, invertOps(source, first.ops));
+    expect(undone.ir.nodes.map(n => [n.id, n.x, n.y, n.w, n.h, n.pinned])).toEqual(
+      source.nodes.map(n => [n.id, n.x, n.y, n.w, n.h, n.pinned]),
+    );
+    expect(undone.ir.zones.map(z => [z.id, z.x, z.y, z.w, z.h, z.parent])).toEqual(
+      source.zones.map(z => [z.id, z.x, z.y, z.w, z.h, z.parent ?? null]),
+    );
+    expect(undone.ir.edges).toEqual(source.edges);
+    const redone = applyOps(undone.ir, first.ops);
+    expect(redone.ir.nodes.map(n => [n.id, n.x, n.y, n.w, n.h])).toEqual(
+      first.ir.nodes.map(n => [n.id, n.x, n.y, n.w, n.h]),
+    );
+    expect(redone.ir.zones.map(z => [z.id, z.x, z.y, z.w, z.h])).toEqual(
+      first.ir.zones.map(z => [z.id, z.x, z.y, z.w, z.h]),
+    );
   });
 });

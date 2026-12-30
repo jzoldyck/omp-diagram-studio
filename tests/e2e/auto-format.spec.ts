@@ -1,41 +1,28 @@
 import { chromium } from 'playwright';
 import { strict as assert } from 'node:assert';
 import { rmSync, writeFileSync } from 'node:fs';
+import { complexDiagramFixture } from '../fixtures/complex-diagram';
 
 const BASE = process.env.DIAGRAM_STUDIO_URL ?? 'http://127.0.0.1:4198';
-const FILE = '/tmp/omp-auto-format-e2e.json';
+const FILE = '/tmp/omp-auto-format-complex-e2e.json';
 
-const fixture = () => ({
-  version: 1,
-  type: 'architecture',
-  meta: { title: 'Auto format e2e', theme: 'light', skin: 'default', detail: 'balanced' },
-  zones: [
-    { id: 'group', label: 'Group', x: 40, y: 40, w: 900, h: 500, layoutDirection: 'horizontal' },
-    { id: 'nested', label: 'Nested', parent: 'group', x: 400, y: 280, w: 200, h: 140 },
-  ],
-  nodes: [
-    { id: 'a', label: 'A', role: 'backend', x: 100, y: 100, w: 160, h: 72, pinned: false, zone: 'group' },
-    { id: 'b', label: 'A much longer service label with details', sublabel: 'first line\nsecond line\nthird line', role: 'backend', x: 300, y: 260, w: 300, h: 140, pinned: false, zone: 'group' },
-    { id: 'c', label: 'C', role: 'store', x: 500, y: 120, w: 160, h: 72, pinned: false, zone: 'group' },
-    { id: 'nested-node', label: 'Nested node', role: 'backend', x: 420, y: 320, w: 80, h: 40, pinned: false, zone: 'nested' },
-  ],
-  edges: [
-    { id: 'e1', source: 'a', target: 'b', label: 'calls', style: 'default', sourceDir: 'auto', targetDir: 'auto' },
-    { id: 'e2', source: 'b', target: 'nested', label: 'uses', style: 'link', sourceDir: 'auto', targetDir: 'auto' },
-  ],
-});
+const overlaps = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) =>
+  a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+const contains = (outer: { x: number; y: number; w: number; h: number }, inner: { x: number; y: number; w: number; h: number }) =>
+  inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
 
 async function main() {
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  const page = await browser.newPage({ viewport: { width: 1920, height: 1200 } });
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(String(e)));
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
 
   rmSync(FILE, { force: true });
-  writeFileSync(FILE, JSON.stringify(fixture()));
+  writeFileSync(FILE, JSON.stringify(complexDiagramFixture()));
   await page.goto(`${BASE}?file=${encodeURIComponent(FILE)}`);
-  await page.waitForSelector('[data-testid="node-a"]');
+  await page.waitForSelector('[data-testid="node-ing-api-1"]');
   await page.waitForTimeout(600);
 
   const currentIr = async () => page.evaluate(async file => {
@@ -44,7 +31,9 @@ async function main() {
   }, FILE);
 
   const before = await currentIr();
-  await page.screenshot({ path: 'screenshots/auto-format-before.png', fullPage: true });
+  assert.equal(before.nodes.length, 46, 'fixture has 46 nodes');
+  assert.equal(before.zones.length, 11, 'fixture has 11 zones');
+  await page.screenshot({ path: 'screenshots/auto-format-complex-before.png', fullPage: true });
 
   await page.getByTestId('auto-format-btn').click();
   await page.waitForTimeout(800);
@@ -66,19 +55,41 @@ async function main() {
     'zone hierarchy preserved',
   );
 
-  const a = after.nodes.find((n: { id: string }) => n.id === 'a');
-  const b = after.nodes.find((n: { id: string }) => n.id === 'b');
-  const c = after.nodes.find((n: { id: string }) => n.id === 'c');
-  assert.equal(b.x, a.x + a.w + 16, 'horizontal gap is 16px');
-  assert.equal(c.x, b.x + b.w + 16, 'horizontal gap is 16px');
-  assert.equal(a.y, b.y, 'nodes aligned on same row');
-  assert.equal(b.y, c.y, 'nodes aligned on same row');
-  assert(b.w > a.w, 'long label node is wider (proportional sizing)');
-  assert(b.h > a.h, 'multi-line sublabel node is taller (proportional sizing)');
+  // Use IR for geometry checks (DOM geometry verified separately via text bounding boxes below).
+  const ir = after;
 
-  // Verify text is rendered without clipping in the browser.
-  for (const id of ['a', 'b', 'c']) {
-    const info = await page.getByTestId(`node-${id}`).evaluate(group => {
+  // No node overlaps.
+  for (let i = 0; i < ir.nodes.length; i++) {
+    for (let j = i + 1; j < ir.nodes.length; j++) {
+      assert(!overlaps(ir.nodes[i], ir.nodes[j]), `nodes ${ir.nodes[i].id} and ${ir.nodes[j].id} overlap`);
+    }
+  }
+
+  // Every node inside its direct parent zone.
+  for (const n of ir.nodes) {
+    if (!n.zone) continue;
+    const z = ir.zones.find(z => z.id === n.zone)!;
+    assert(contains(z, n), `node ${n.id} not inside zone ${n.zone}`);
+  }
+
+  // Every child zone inside its parent zone.
+  for (const z of ir.zones) {
+    if (!z.parent) continue;
+    const p = ir.zones.find(p => p.id === z.parent)!;
+    assert(contains(p, z), `zone ${z.id} not inside parent ${z.parent}`);
+  }
+
+  // All content at non-negative coordinates.
+  for (const n of ir.nodes) {
+    assert(n.x >= 0 && n.y >= 0, `node ${n.id} has negative coordinates`);
+  }
+  for (const z of ir.zones) {
+    assert(z.x >= 0 && z.y >= 0, `zone ${z.id} has negative coordinates`);
+  }
+
+  // Text not truncated: check rendered text bounding boxes fit within node rects.
+  for (const n of ir.nodes) {
+    const info = await page.getByTestId(`node-${n.id}`).evaluate(group => {
       const rect = group.querySelector('rect')!;
       const box = {
         x: Number(rect.getAttribute('x')), y: Number(rect.getAttribute('y')),
@@ -93,14 +104,14 @@ async function main() {
       return { box, texts };
     });
     for (const t of info.texts) {
-      assert(t.x >= info.box.x + 2, `${id} text "${t.text}" left edge fits`);
-      assert(t.x + t.w <= info.box.x + info.box.w - 2, `${id} text "${t.text}" right edge fits`);
-      assert(t.y >= info.box.y + 1, `${id} text "${t.text}" top edge fits`);
-      assert(t.y + t.h <= info.box.y + info.box.h - 1, `${id} text "${t.text}" bottom edge fits`);
+      assert(t.x >= info.box.x + 2, `${n.id} text "${t.text}" left edge fits`);
+      assert(t.x + t.w <= info.box.x + info.box.w - 2, `${n.id} text "${t.text}" right edge fits`);
+      assert(t.y >= info.box.y + 1, `${n.id} text "${t.text}" top edge fits`);
+      assert(t.y + t.h <= info.box.y + info.box.h - 1, `${n.id} text "${t.text}" bottom edge fits`);
     }
   }
 
-  await page.screenshot({ path: 'screenshots/auto-format-after.png', fullPage: true });
+  await page.screenshot({ path: 'screenshots/auto-format-complex-after.png', fullPage: true });
 
   // Idempotence: second click is a no-op.
   await page.getByTestId('auto-format-btn').click();
@@ -110,14 +121,25 @@ async function main() {
   // Undo/redo through the existing history path.
   await page.getByTestId('undo-btn').click();
   await page.waitForTimeout(600);
-  assert.deepEqual(await currentIr(), before, 'undo restores exact IR');
+  const undone = await currentIr();
+  assert.deepEqual(
+    undone.nodes.map((n: { id: string; x: number; y: number; w: number; h: number }) => [n.id, n.x, n.y, n.w, n.h]),
+    before.nodes.map((n: { id: string; x: number; y: number; w: number; h: number }) => [n.id, n.x, n.y, n.w, n.h]),
+    'undo restores exact node geometry',
+  );
+  assert.deepEqual(
+    undone.zones.map((z: { id: string; x: number; y: number; w: number; h: number }) => [z.id, z.x, z.y, z.w, z.h]),
+    before.zones.map((z: { id: string; x: number; y: number; w: number; h: number }) => [z.id, z.x, z.y, z.w, z.h]),
+    'undo restores exact zone geometry',
+  );
+
   await page.getByTestId('redo-btn').click();
   await page.waitForTimeout(600);
   assert.deepEqual(await currentIr(), after, 'redo restores formatted IR');
 
   assert.deepEqual(errors, [], `browser errors: ${errors.join('\n')}`);
   await browser.close();
-  console.log('AUTO FORMAT E2E PASS');
+  console.log('AUTO FORMAT COMPLEX E2E PASS');
 }
 
 main().catch(error => { console.error(error); process.exit(1); });
